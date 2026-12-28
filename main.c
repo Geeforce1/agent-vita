@@ -8,6 +8,9 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "guard_ai.h"
+#include "guard_ai_3d.h"
+
 __attribute__((weak)) int sceShaccCgExtEnableExtensions(void) {
     return 0;
 }
@@ -67,23 +70,14 @@ typedef struct {
     float hit_timer;
 } Target;
 
-typedef enum {
-    GUARD_PATROL = 0,
-    GUARD_ALERT,
-    GUARD_DEAD
-} GuardState;
-
 typedef struct {
-    float x, y, z;
-    float patrol_min_x, patrol_max_x;
-    float patrol_dir;
-    float speed;
-    float yaw;
+    GuardAI3D ai;
     float walk_phase;
     float hit_flash;
     float fall_angle;
-    int hp;
-    GuardState state;
+    float last_aim_end[3];
+    bool has_tracer;
+    float tracer_timer;
 } Guard;
 
 typedef struct {
@@ -166,6 +160,8 @@ static WallBox walls[NUM_WALLS];
 static PlatformBox platforms[NUM_PLATFORMS];
 static Target targets[NUM_TARGETS];
 static Guard guards[NUM_GUARDS];
+static GuardAABB3D guard_boxes[NUM_WALLS + 2];
+static int guard_box_count = 0;
 static Player player;
 static ConsoleNode console_node;
 static SlidingGate gates[2];
@@ -606,6 +602,37 @@ static void resolve_wall_collisions(void) {
     }
 }
 
+static void rebuild_guard_boxes(void) {
+    guard_box_count = 0;
+    for (int i = 0; i < NUM_WALLS; i++) {
+        const WallBox *w = &walls[i];
+        if (!w->solid) continue;
+        GuardAABB3D b;
+        b.min_x = w->x - w->sx * 0.5f;
+        b.max_x = w->x + w->sx * 0.5f;
+        b.min_y = 0.0f;
+        b.max_y = w->sy;
+        b.min_z = w->z - w->sz * 0.5f;
+        b.max_z = w->z + w->sz * 0.5f;
+        guard_boxes[guard_box_count++] = b;
+    }
+
+    for (int g = 0; g < 2; g++) {
+        const SlidingGate *gate = &gates[g];
+        if (gate->slide_offset < gate->slide_max * 0.85f) {
+            float gx = gate->base_x + gate->slide_offset;
+            GuardAABB3D b;
+            b.min_x = gx - gate->width * 0.5f;
+            b.max_x = gx + gate->width * 0.5f;
+            b.min_y = 0.0f;
+            b.max_y = gate->height;
+            b.min_z = gate->z - gate->thickness * 0.5f;
+            b.max_z = gate->z + gate->thickness * 0.5f;
+            guard_boxes[guard_box_count++] = b;
+        }
+    }
+}
+
 static void activate_nearby_gate(void) {
     for (int g = 0; g < 2; g++) {
         SlidingGate *gate = &gates[g];
@@ -653,14 +680,33 @@ static void update_gates(float dt) {
 }
 
 static void update_guards(float dt) {
+    rebuild_guard_boxes();
+
+    GuardTarget3D target;
+    target.x = player.x;
+    target.y = player.y - player.eye_height;
+    target.z = player.z;
+    target.eye_height = player.eye_height;
+    target.crouching = player.crouching;
+    target.alive = (player.health > 0.0f);
+
     for (int i = 0; i < NUM_GUARDS; i++) {
         Guard *gd = &guards[i];
+        GuardAI3D *ai = &gd->ai;
+
         if (gd->hit_flash > 0.0f) {
             gd->hit_flash -= dt;
             if (gd->hit_flash < 0.0f) gd->hit_flash = 0.0f;
         }
+        if (gd->tracer_timer > 0.0f) {
+            gd->tracer_timer -= dt;
+            if (gd->tracer_timer <= 0.0f) {
+                gd->tracer_timer = 0.0f;
+                gd->has_tracer = false;
+            }
+        }
 
-        if (gd->state == GUARD_DEAD) {
+        if (ai->base.state == AI_DEAD) {
             if (gd->fall_angle < 1.35f) {
                 gd->fall_angle += dt * 4.5f;
                 if (gd->fall_angle > 1.35f) gd->fall_angle = 1.35f;
@@ -668,34 +714,39 @@ static void update_guards(float dt) {
             continue;
         }
 
-        float dx = player.x - gd->x;
-        float dz = player.z - gd->z;
-        float dist = sqrtf(dx * dx + dz * dz);
+        float prev_x = ai->base.x;
+        float prev_z = ai->base.z;
 
-        if (dist <= 38.0f) {
-            gd->state = GUARD_ALERT;
-            gd->yaw = atan2f(-dx, -dz);
-            float strafe = sinf(world_time * 2.2f + i * 1.4f) * 3.4f * dt;
-            float next_x = gd->x + strafe;
-            if (next_x >= gd->patrol_min_x && next_x <= gd->patrol_max_x) {
-                gd->x = next_x;
-                gd->walk_phase += dt * 9.0f;
-            }
-        } else {
-            gd->state = GUARD_PATROL;
-            gd->x += gd->patrol_dir * gd->speed * dt;
-            if (gd->x >= gd->patrol_max_x) {
-                gd->x = gd->patrol_max_x;
-                gd->patrol_dir = -1.0f;
-            } else if (gd->x <= gd->patrol_min_x) {
-                gd->x = gd->patrol_min_x;
-                gd->patrol_dir = 1.0f;
-            }
-            gd->yaw = (gd->patrol_dir > 0.0f) ? 1.5708f : -1.5708f;
-            gd->walk_phase += dt * 6.5f;
+        bool fired = false;
+        float dmg_out = 0.0f;
+        float aim_x = ai->base.x;
+        float aim_y = ai->y + ai->eye_height;
+        float aim_z = ai->base.z;
+
+        guard_ai_3d_update(
+            ai, dt, world_time,
+            &target, guard_boxes, guard_box_count,
+            &fired, &dmg_out, &aim_x, &aim_y, &aim_z
+        );
+
+        ai->y = get_ground_height_at(ai->base.x, ai->base.z);
+
+        float moved = sqrtf((ai->base.x - prev_x) * (ai->base.x - prev_x) +
+                            (ai->base.z - prev_z) * (ai->base.z - prev_z));
+        if (moved > 0.001f) {
+            gd->walk_phase += dt * (ai->base.state == AI_COVER ? 9.5f : 6.8f);
         }
 
-        gd->y = get_ground_height_at(gd->x, gd->z);
+        if (fired) {
+            gd->last_aim_end[0] = aim_x;
+            gd->last_aim_end[1] = aim_y;
+            gd->last_aim_end[2] = aim_z;
+            gd->has_tracer = true;
+            gd->tracer_timer = 0.12f;
+
+            player.health -= dmg_out;
+            if (player.health < 0.0f) player.health = 0.0f;
+        }
     }
 }
 
@@ -828,20 +879,22 @@ static void init_dam_level(void) {
         {  0.0f, -66.0f, -18.0f,  18.0f, 3.6f},
     };
 
+    Guard3DProfile profile = guard_3d_profile_classic();
     for (int i = 0; i < NUM_GUARDS; i++) {
-        guards[i].x = guard_defs[i].x;
-        guards[i].z = guard_defs[i].z;
-        guards[i].y = get_ground_height_at(guards[i].x, guards[i].z);
-        guards[i].patrol_min_x = guard_defs[i].min_x;
-        guards[i].patrol_max_x = guard_defs[i].max_x;
-        guards[i].patrol_dir = (i % 2 == 0) ? 1.0f : -1.0f;
-        guards[i].speed = guard_defs[i].speed;
-        guards[i].yaw = (guards[i].patrol_dir > 0.0f) ? 1.5708f : -1.5708f;
-        guards[i].walk_phase = i * 1.1f;
-        guards[i].hit_flash = 0.0f;
-        guards[i].fall_angle = 0.0f;
-        guards[i].hp = 100;
-        guards[i].state = GUARD_PATROL;
+        Guard *gd = &guards[i];
+        float gy = get_ground_height_at(guard_defs[i].x, guard_defs[i].z);
+        guard_ai_3d_init(
+            &gd->ai, profile,
+            guard_defs[i].x, gy, guard_defs[i].z,
+            guard_defs[i].min_x, guard_defs[i].max_x, guard_defs[i].z
+        );
+        gd->ai.base.speed = guard_defs[i].speed;
+        gd->ai.base.patrol_dir = (i % 2 == 0) ? 1 : -1;
+        gd->walk_phase = i * 1.1f;
+        gd->hit_flash = 0.0f;
+        gd->fall_angle = 0.0f;
+        gd->has_tracer = false;
+        gd->tracer_timer = 0.0f;
     }
 }
 
@@ -979,46 +1032,65 @@ static void draw_guards(void) {
 
     for (int i = 0; i < NUM_GUARDS; i++) {
         const Guard *gd = &guards[i];
-        float c = cosf(gd->yaw);
-        float s = sinf(gd->yaw);
+        const GuardAI3D *ai = &gd->ai;
+        GuardAIState st = ai->base.state;
 
-        float swing = (gd->state == GUARD_DEAD) ? 0.0f : sinf(gd->walk_phase) * 0.36f;
-        float lift_y = (gd->state == GUARD_DEAD) ? -1.45f : 0.0f;
-        float base_y = gd->y + lift_y;
+        float gx = ai->base.x;
+        float gz = ai->base.z;
+        float yaw = ai->yaw;
+        float c = cosf(yaw);
+        float s = sinf(yaw);
+
+        float swing = (st == AI_DEAD) ? 0.0f : sinf(gd->walk_phase) * 0.36f;
+        float lift_y = (st == AI_DEAD) ? -1.45f : (ai->crouching ? -0.45f : 0.0f);
+        float base_y = ai->y + lift_y;
 
         float body_r = (gd->hit_flash > 0.0f) ? 1.0f : 0.22f;
         float body_g = (gd->hit_flash > 0.0f) ? 0.92f : 0.26f;
         float body_b = (gd->hit_flash > 0.0f) ? 0.45f : 0.23f;
 
-        /* Ben (2 stk.) */
         for (int side = -1; side <= 1; side += 2) {
             float lx = side * 0.22f;
             float lz = (side < 0) ? swing : -swing;
-            float wx = gd->x + lx * c + lz * s;
-            float wz = gd->z - lx * s + lz * c;
-            push_box_yaw(wx, base_y + 0.52f, wz, 0.24f, 1.04f, 0.26f, gd->yaw, 0.14f, 0.16f, 0.18f);
+            float wx = gx + lx * c + lz * s;
+            float wz = gz - lx * s + lz * c;
+            push_box_yaw(wx, base_y + 0.52f, wz, 0.24f, 1.04f, 0.26f, yaw, 0.14f, 0.16f, 0.18f);
         }
 
-        /* Krop / vest */
-        push_box_yaw(gd->x, base_y + 1.48f, gd->z, 0.72f, 0.92f, 0.42f, gd->yaw, body_r, body_g, body_b);
+        push_box_yaw(gx, base_y + 1.48f, gz, 0.72f, 0.92f, 0.42f, yaw, body_r, body_g, body_b);
 
-        /* Våben-arm + riffel */
-        float arm_x = gd->x + 0.44f * c - 0.25f * s;
-        float arm_z = gd->z - 0.44f * s - 0.25f * c;
-        push_box_yaw(arm_x, base_y + 1.56f, arm_z, 0.20f, 0.22f, 0.78f, gd->yaw, 0.12f, 0.13f, 0.15f);
+        float arm_x = gx + 0.44f * c - 0.25f * s;
+        float arm_z = gz - 0.44f * s - 0.25f * c;
+        push_box_yaw(arm_x, base_y + 1.56f, arm_z, 0.20f, 0.22f, 0.78f, yaw, 0.12f, 0.13f, 0.15f);
 
-        /* Hoved + hjelm */
-        float head_y = (gd->state == GUARD_DEAD) ? (base_y + 1.15f) : (base_y + 2.24f);
+        float head_y = (st == AI_DEAD) ? (base_y + 1.15f) : (base_y + 2.24f);
         float head_r = (gd->hit_flash > 0.0f) ? 1.0f : 0.84f;
         float head_g = (gd->hit_flash > 0.0f) ? 0.95f : 0.68f;
         float head_b = (gd->hit_flash > 0.0f) ? 0.60f : 0.56f;
-        push_box_yaw(gd->x, head_y, gd->z, 0.44f, 0.46f, 0.44f, gd->yaw, head_r, head_g, head_b);
+        push_box_yaw(gx, head_y, gz, 0.44f, 0.46f, 0.44f, yaw, head_r, head_g, head_b);
 
-        if (gd->state != GUARD_DEAD) {
-            float helm_r = (gd->state == GUARD_ALERT) ? 0.86f : 0.18f;
-            float helm_g = (gd->state == GUARD_ALERT) ? 0.24f : 0.21f;
-            float helm_b = (gd->state == GUARD_ALERT) ? 0.18f : 0.25f;
-            push_box_yaw(gd->x, head_y + 0.25f, gd->z, 0.50f, 0.18f, 0.50f, gd->yaw, helm_r, helm_g, helm_b);
+        if (st != AI_DEAD) {
+            float helm_r = (st == AI_ALERT) ? 0.86f : ((st == AI_COVER) ? 0.92f : 0.18f);
+            float helm_g = (st == AI_ALERT) ? 0.24f : ((st == AI_COVER) ? 0.68f : 0.21f);
+            float helm_b = (st == AI_ALERT) ? 0.18f : ((st == AI_COVER) ? 0.16f : 0.25f);
+            push_box_yaw(gx, head_y + 0.25f, gz, 0.50f, 0.18f, 0.50f, yaw, helm_r, helm_g, helm_b);
+        }
+
+        if (gd->has_tracer && st != AI_DEAD) {
+            float ox = gx;
+            float oy = ai->y + ai->eye_height;
+            float oz = gz;
+            float tx = gd->last_aim_end[0];
+            float ty = gd->last_aim_end[1];
+            float tz = gd->last_aim_end[2];
+            float mx = (ox + tx) * 0.5f;
+            float my = (oy + ty) * 0.5f;
+            float mz = (oz + tz) * 0.5f;
+            float dx = tx - ox, dy = ty - oy, dz = tz - oz;
+            float len = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (len > 0.5f) {
+                push_box(mx, my, mz, 0.08f, 0.08f, len, 1.0f, 0.55f, 0.15f);
+            }
         }
 
         if (vert_count > MAX_VERTS - 512) mesh_flush();
@@ -1114,11 +1186,15 @@ static void fire_weapon(void) {
 
     for (int i = 0; i < NUM_GUARDS; i++) {
         Guard *gd = &guards[i];
-        if (gd->state == GUARD_DEAD) continue;
+        if (gd->ai.base.state == AI_DEAD) continue;
+
+        float gx = gd->ai.base.x;
+        float gy = gd->ai.y;
+        float gz = gd->ai.base.z;
 
         float t_head = best_t;
         if (ray_hits_sphere(player.x, player.y, player.z, dir_x, dir_y, dir_z,
-                            gd->x, gd->y + 2.24f, gd->z, 0.44f, &t_head)) {
+                            gx, gy + 2.24f, gz, 0.44f, &t_head)) {
             best_t = t_head;
             best_target = -1;
             best_guard = i;
@@ -1128,7 +1204,7 @@ static void fire_weapon(void) {
 
         float t_body = best_t;
         if (ray_hits_sphere(player.x, player.y, player.z, dir_x, dir_y, dir_z,
-                            gd->x, gd->y + 1.45f, gd->z, 0.68f, &t_body)) {
+                            gx, gy + 1.45f, gz, 0.68f, &t_body)) {
             best_t = t_body;
             best_target = -1;
             best_guard = i;
@@ -1138,14 +1214,10 @@ static void fire_weapon(void) {
 
     if (best_guard >= 0) {
         Guard *gd = &guards[best_guard];
-        int dmg = best_headshot ? 100 : 50;
-        gd->hp -= dmg;
+        guard_ai_3d_apply_hit(&gd->ai, 50, best_headshot, player.x, player.y, player.z);
         gd->hit_flash = 0.16f;
-        gd->state = GUARD_ALERT;
 
-        if (gd->hp <= 0) {
-            gd->hp = 0;
-            gd->state = GUARD_DEAD;
+        if (gd->ai.base.state == AI_DEAD) {
             player.score += best_headshot ? 200 : 100;
             player.hits++;
         } else {
@@ -1320,10 +1392,13 @@ static void draw_hud(void) {
 
     for (int i = 0; i < NUM_GUARDS; i++) {
         float tx0 = 202.0f + i * 15.0f;
-        if (guards[i].state == GUARD_DEAD) {
+        GuardAIState st = guards[i].ai.base.state;
+        if (st == AI_DEAD) {
             push_rect_2d(tx0, 14.0f, tx0 + 11.0f, 22.0f, 0.24f, 0.28f, 0.32f);
-        } else if (guards[i].state == GUARD_ALERT) {
+        } else if (st == AI_ALERT) {
             push_rect_2d(tx0, 14.0f, tx0 + 11.0f, 22.0f, 0.98f, 0.32f, 0.18f);
+        } else if (st == AI_COVER) {
+            push_rect_2d(tx0, 14.0f, tx0 + 11.0f, 22.0f, 0.95f, 0.72f, 0.18f);
         } else {
             push_rect_2d(tx0, 14.0f, tx0 + 11.0f, 22.0f, 0.88f, 0.68f, 0.20f);
         }
