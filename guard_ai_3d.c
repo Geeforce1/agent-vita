@@ -52,20 +52,20 @@ static float segment_aabb3d_hit_t(
 
 Guard3DProfile guard_3d_profile_classic(void) {
     Guard3DProfile p;
-    p.fov_half_yaw_rad = 38.0f * (3.14159265f / 180.0f);
-    p.fov_half_pitch_rad = 24.0f * (3.14159265f / 180.0f);
-    p.view_range = 36.0f;
-    p.sense_radius = 3.2f;
-    p.hearing_radius = 28.0f;
+    p.fov_half_yaw_rad = 62.0f * (3.14159265f / 180.0f);
+    p.fov_half_pitch_rad = 42.0f * (3.14159265f / 180.0f);
+    p.view_range = 56.0f;
+    p.sense_radius = 8.0f;
+    p.hearing_radius = 45.0f;
 
-    p.move_speed = 5.2f;
-    p.turn_rate_rad = 5.5f;
+    p.move_speed = 6.5f;
+    p.turn_rate_rad = 9.0f;
     p.eye_height_stand = 1.65f;
     p.eye_height_crouch = 1.05f;
 
     p.max_hp = 100;
     p.cover_hit_threshold = 2;
-    p.peek_lateral_offset = 1.4f;
+    p.peek_lateral_offset = 1.6f;
     p.fire_interval_alert = 0.85f;
     p.fire_interval_peek = 0.72f;
     p.damage_alert = 12.0f;
@@ -104,11 +104,9 @@ void guard_ai_3d_apply_hit(
     int dmg = headshot ? (base_damage * 2) : base_damage;
     guard_ai_take_damage(&g->base, dmg, src_x, src_z);
 
-    if (g->base.hits >= g->profile.cover_hit_threshold && g->base.state != AI_DEAD) {
-        g->base.state = AI_COVER;
-        g->crouching = true;
-        g->eye_height = g->profile.eye_height_crouch;
-    }
+    if (g->base.state == AI_DEAD) return;
+    g->crouching = (g->base.state == AI_COVER && !g->base.is_peeking);
+    g->eye_height = g->crouching ? g->profile.eye_height_crouch : g->profile.eye_height_stand;
 }
 
 bool guard_ai_3d_can_see(
@@ -164,6 +162,11 @@ void guard_ai_3d_update(
     if (!g) return;
     if (fired) *fired = false;
     if (damage_out) *damage_out = 0.0f;
+    if (g->base.state == AI_DEAD) return;
+
+    if (g->base.ammo <= 0) {
+        g->base.ammo = g->base.max_ammo > 0 ? g->base.max_ammo : 30;
+    }
 
     GuardTargetInfo t2d = {0};
     bool has_los = false;
@@ -176,6 +179,25 @@ void guard_ai_3d_update(
         has_los = guard_ai_3d_can_see(g, target, boxes, box_count);
     }
 
+    float prev_x = g->base.x;
+    float prev_z = g->base.z;
+
+    /* Følg testens 2D-kerne tæt: kun når 3D-LOS er sand, ser basen spilleren */
+    const GuardTargetInfo *t2d_arg = (has_los && target && target->alive) ? &t2d : NULL;
+    bool base_fired = false;
+    float base_dmg = 0.0f;
+    guard_ai_update(&g->base, dt, time_sec, t2d_arg, NULL, 0, &base_fired, &base_dmg);
+
+    /* Hold cover/peek inden for vagtens patrulje-strækning */
+    float min_x = g->base.patrol_start_x;
+    float max_x = g->base.patrol_end_x;
+    if (min_x > max_x) {
+        float tmp = min_x;
+        min_x = max_x;
+        max_x = tmp;
+    }
+    g->base.x = clampf(g->base.x, min_x, max_x);
+
     if (g->base.state == AI_COVER) {
         g->crouching = !g->base.is_peeking;
     } else {
@@ -184,34 +206,6 @@ void guard_ai_3d_update(
 
     float target_eye = g->crouching ? g->profile.eye_height_crouch : g->profile.eye_height_stand;
     g->eye_height += (target_eye - g->eye_height) * clampf(dt * 8.0f, 0.0f, 1.0f);
-
-    /* Kun send target med til 2D-kernen, når 3D-LOS er bekræftet, så vagterne patruljerer indtil de reelt ser spilleren. */
-    const GuardTargetInfo *t2d_arg = (has_los && target && target->alive) ? &t2d : NULL;
-
-    bool base_fired = false;
-    float base_dmg = 0.0f;
-    float prev_cooldown = g->base.fire_cooldown;
-    guard_ai_update(&g->base, dt, time_sec, t2d_arg, NULL, 0, &base_fired, &base_dmg);
-
-    /* Hold cover-bevægelse inden for vagtens egen patrulje-korridor, så den ikke vandrer ud i vægge. */
-    if (g->base.state == AI_COVER) {
-        float min_x = g->base.patrol_start_x;
-        float max_x = g->base.patrol_end_x;
-        if (min_x > max_x) {
-            float tmp = min_x;
-            min_x = max_x;
-            max_x = tmp;
-        }
-        float peek_target = clampf(
-            g->base.patrol_z * 0.0f + g->base.x + (float)g->base.peek_dir * g->profile.peek_lateral_offset,
-            min_x,
-            max_x
-        );
-        if (g->base.is_peeking) {
-            g->base.x += (peek_target - g->base.x) * clampf(dt * 4.0f, 0.0f, 1.0f);
-        }
-        g->base.x = clampf(g->base.x, min_x, max_x);
-    }
 
     if (target && target->alive && (g->base.state == AI_ALERT || g->base.is_peeking)) {
         float dx = target->x - g->base.x;
@@ -224,18 +218,30 @@ void guard_ai_3d_update(
         float max_turn = g->profile.turn_rate_rad * dt;
         g->yaw = norm_angle(g->yaw + clampf(norm_angle(target_yaw - g->yaw), -max_turn, max_turn));
         g->pitch = norm_angle(g->pitch + clampf(norm_angle(target_pitch - g->pitch), -max_turn, max_turn));
-
-        if (has_los && g->base.ammo > 0 && prev_cooldown <= 0.0f) {
-            g->base.ammo -= 1;
-            g->base.fire_cooldown = g->base.is_peeking ? g->profile.fire_interval_peek : g->profile.fire_interval_alert;
-            if (fired) *fired = true;
-            if (damage_out) *damage_out = g->base.is_peeking ? g->profile.damage_peek : g->profile.damage_alert;
-        }
-    } else if (g->base.state == AI_PATROL || g->base.state == AI_INVESTIGATE) {
-        float sweep = sinf(time_sec * 1.8f) * 0.55f;
-        float base_yaw = (g->base.patrol_dir >= 0) ? 1.5707963f : -1.5707963f;
-        g->yaw = norm_angle(base_yaw + sweep);
+    } else if (g->base.state == AI_INVESTIGATE) {
+        float dx = g->base.target_x - g->base.x;
+        float dz = g->base.target_z - g->base.z;
+        float target_yaw = (fabsf(dx) > 0.05f || fabsf(dz) > 0.05f)
+                             ? atan2f(dx, dz)
+                             : g->yaw;
+        float max_turn = g->profile.turn_rate_rad * dt;
+        g->yaw = norm_angle(g->yaw + clampf(norm_angle(target_yaw - g->yaw), -max_turn, max_turn));
         g->pitch += (0.0f - g->pitch) * clampf(dt * 4.0f, 0.0f, 1.0f);
+    } else {
+        float move_dx = g->base.x - prev_x;
+        float move_dz = g->base.z - prev_z;
+        float base_yaw = (fabsf(move_dx) > 0.001f || fabsf(move_dz) > 0.001f)
+                           ? atan2f(move_dx, move_dz)
+                           : ((g->base.patrol_dir >= 0) ? 1.5707963f : -1.5707963f);
+        float sweep = (g->base.state == AI_PATROL) ? sinf(time_sec * 1.8f) * 0.35f : 0.0f;
+        float max_turn = g->profile.turn_rate_rad * dt;
+        g->yaw = norm_angle(g->yaw + clampf(norm_angle((base_yaw + sweep) - g->yaw), -max_turn, max_turn));
+        g->pitch += (0.0f - g->pitch) * clampf(dt * 4.0f, 0.0f, 1.0f);
+    }
+
+    if (base_fired && has_los) {
+        if (fired) *fired = true;
+        if (damage_out) *damage_out = (base_dmg > 0.0f) ? base_dmg : g->profile.damage_alert;
     }
 
     float ox = g->base.x;
