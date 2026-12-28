@@ -1560,8 +1560,8 @@ int main(int argc, char *argv[]) {
         draw_console_node();
         draw_guards();
         draw_targets();
-        draw_hud();
         draw_viewmodel();
+        draw_hud();
 
         vglSwapBuffers(GL_FALSE);
         prev_pad = pad;
