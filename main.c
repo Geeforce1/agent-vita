@@ -742,7 +742,7 @@ static void update_guards(float dt) {
             gd->last_aim_end[1] = aim_y;
             gd->last_aim_end[2] = aim_z;
             gd->has_tracer = true;
-            gd->tracer_timer = 0.12f;
+            gd->tracer_timer = 0.14f;
 
             player.health -= dmg_out;
             if (player.health < 0.0f) player.health = 0.0f;
@@ -1041,59 +1041,111 @@ static void draw_guards(void) {
         float c = cosf(yaw);
         float s = sinf(yaw);
 
-        float swing = (st == AI_DEAD) ? 0.0f : sinf(gd->walk_phase) * 0.36f;
-        float lift_y = (st == AI_DEAD) ? -1.45f : (ai->crouching ? -0.45f : 0.0f);
-        float base_y = ai->y + lift_y;
+        float fall = gd->fall_angle;
+        float cf = cosf(fall);
+        float sf = sinf(fall);
 
-        float body_r = (gd->hit_flash > 0.0f) ? 1.0f : 0.22f;
-        float body_g = (gd->hit_flash > 0.0f) ? 0.92f : 0.26f;
-        float body_b = (gd->hit_flash > 0.0f) ? 0.45f : 0.23f;
+        float swing = (st == AI_DEAD) ? 0.0f : sinf(gd->walk_phase) * 0.42f;
+        float crouch_drop = (st == AI_DEAD) ? -0.35f : (ai->crouching ? -0.45f : 0.0f);
+        float base_y = ai->y + crouch_drop;
 
+        float flash = (gd->hit_flash > 0.0f) ? 1.0f : 0.0f;
+        float vest_r = flash ? 1.0f : ((st == AI_ALERT) ? 0.46f : ((st == AI_COVER) ? 0.56f : 0.20f));
+        float vest_g = flash ? 0.92f : ((st == AI_ALERT) ? 0.18f : ((st == AI_COVER) ? 0.42f : 0.26f));
+        float vest_b = flash ? 0.55f : ((st == AI_ALERT) ? 0.16f : ((st == AI_COVER) ? 0.15f : 0.24f));
+
+        /* Ben og støvler */
         for (int side = -1; side <= 1; side += 2) {
-            float lx = side * 0.22f;
+            float lx = side * 0.23f;
             float lz = (side < 0) ? swing : -swing;
-            float wx = gx + lx * c + lz * s;
-            float wz = gz - lx * s + lz * c;
-            push_box_yaw(wx, base_y + 0.52f, wz, 0.24f, 1.04f, 0.26f, yaw, 0.14f, 0.16f, 0.18f);
+            float ly = 0.50f;
+            float rot_y = ly * cf - lz * sf;
+            float rot_z = ly * sf + lz * cf;
+            float wx = gx + lx * c + rot_z * s;
+            float wz = gz - lx * s + rot_z * c;
+            push_box_yaw(wx, base_y + rot_y, wz, 0.25f, 1.00f, 0.27f, yaw, 0.12f, 0.14f, 0.17f);
+
+            float bw = (st == AI_DEAD) ? rot_z : (rot_z + 0.06f);
+            float bwx = gx + lx * c + bw * s;
+            float bwz = gz - lx * s + bw * c;
+            push_box_yaw(bwx, base_y + rot_y - 0.42f, bwz, 0.27f, 0.20f, 0.36f, yaw, 0.08f, 0.09f, 0.11f);
         }
 
-        push_box_yaw(gx, base_y + 1.48f, gz, 0.72f, 0.92f, 0.42f, yaw, body_r, body_g, body_b);
+        /* Overkrop + taktisk vest */
+        float torso_y = 1.48f;
+        float torso_z = 0.0f;
+        float ty = torso_y * cf - torso_z * sf;
+        float tz = torso_y * sf + torso_z * cf;
+        float tx = gx + tz * s;
+        float tzz = gz + tz * c;
+        push_box_yaw(tx, base_y + ty, tzz, 0.76f, 0.94f, 0.44f, yaw, vest_r, vest_g, vest_b);
+        push_box_yaw(tx, base_y + ty + 0.04f, tzz + 0.04f * cf, 0.82f, 0.52f, 0.48f, yaw, 0.15f, 0.17f, 0.20f);
 
-        float arm_x = gx + 0.44f * c - 0.25f * s;
-        float arm_z = gz - 0.44f * s - 0.25f * c;
-        push_box_yaw(arm_x, base_y + 1.56f, arm_z, 0.20f, 0.22f, 0.78f, yaw, 0.12f, 0.13f, 0.15f);
+        /* Arme + riffel + løb */
+        float arm_y = 1.54f;
+        float arm_z = 0.30f;
+        float ay = arm_y * cf - arm_z * sf;
+        float az = arm_y * sf + arm_z * cf;
+        float ax = gx + 0.28f * c + az * s;
+        float azz = gz - 0.28f * s + az * c;
+        push_box_yaw(ax, base_y + ay, azz, 0.18f, 0.18f, 0.76f, yaw, 0.11f, 0.12f, 0.14f);
 
-        float head_y = (st == AI_DEAD) ? (base_y + 1.15f) : (base_y + 2.24f);
-        float head_r = (gd->hit_flash > 0.0f) ? 1.0f : 0.84f;
-        float head_g = (gd->hit_flash > 0.0f) ? 0.95f : 0.68f;
-        float head_b = (gd->hit_flash > 0.0f) ? 0.60f : 0.56f;
-        push_box_yaw(gx, head_y, gz, 0.44f, 0.46f, 0.44f, yaw, head_r, head_g, head_b);
+        float muz_z = 0.68f;
+        float mz_y = arm_y * cf - muz_z * sf;
+        float mz_z = arm_y * sf + muz_z * cf;
+        float mx = gx + 0.28f * c + mz_z * s;
+        float mzz = gz - 0.28f * s + mz_z * c;
+        push_box_yaw(mx, base_y + mz_y, mzz, 0.09f, 0.09f, 0.36f, yaw, 0.55f, 0.58f, 0.62f);
+
+        /* Hoved, hjelm og visor */
+        float head_y = 2.24f;
+        float head_z = 0.0f;
+        float hy = head_y * cf - head_z * sf;
+        float hz = head_y * sf + head_z * cf;
+        float hx = gx + hz * s;
+        float hzz = gz + hz * c;
+        float head_r = flash ? 1.0f : 0.86f;
+        float head_g = flash ? 0.96f : 0.69f;
+        float head_b = flash ? 0.65f : 0.56f;
+        push_box_yaw(hx, base_y + hy, hzz, 0.44f, 0.46f, 0.44f, yaw, head_r, head_g, head_b);
 
         if (st != AI_DEAD) {
-            float helm_r = (st == AI_ALERT) ? 0.86f : ((st == AI_COVER) ? 0.92f : 0.18f);
-            float helm_g = (st == AI_ALERT) ? 0.24f : ((st == AI_COVER) ? 0.68f : 0.21f);
-            float helm_b = (st == AI_ALERT) ? 0.18f : ((st == AI_COVER) ? 0.16f : 0.25f);
-            push_box_yaw(gx, head_y + 0.25f, gz, 0.50f, 0.18f, 0.50f, yaw, helm_r, helm_g, helm_b);
+            float helm_r = (st == AI_ALERT) ? 0.90f : ((st == AI_COVER) ? 0.96f : 0.20f);
+            float helm_g = (st == AI_ALERT) ? 0.24f : ((st == AI_COVER) ? 0.72f : 0.24f);
+            float helm_b = (st == AI_ALERT) ? 0.18f : ((st == AI_COVER) ? 0.16f : 0.29f);
+            push_box_yaw(hx, base_y + hy + 0.24f, hzz, 0.52f, 0.18f, 0.52f, yaw, helm_r, helm_g, helm_b);
+
+            float vis_x = hx + 0.23f * s;
+            float vis_z = hzz + 0.23f * c;
+            float vis_r = (st == AI_ALERT) ? 1.0f : 0.20f;
+            float vis_g = (st == AI_ALERT) ? 0.35f : 0.88f;
+            float vis_b = (st == AI_ALERT) ? 0.20f : 0.98f;
+            push_box_yaw(vis_x, base_y + hy + 0.04f, vis_z, 0.36f, 0.12f, 0.08f, yaw, vis_r, vis_g, vis_b);
         }
 
+        /* Mundingsglimt og tracer */
         if (gd->has_tracer && st != AI_DEAD) {
-            float ox = gx;
+            push_box_yaw(mx + 0.18f * s, base_y + mz_y, mzz + 0.18f * c,
+                         0.26f, 0.26f, 0.22f, yaw, 1.0f, 0.88f, 0.35f);
+
+            float ox = gx + 0.35f * s;
             float oy = ai->y + ai->eye_height;
-            float oz = gz;
-            float tx = gd->last_aim_end[0];
-            float ty = gd->last_aim_end[1];
-            float tz = gd->last_aim_end[2];
-            float mx = (ox + tx) * 0.5f;
-            float my = (oy + ty) * 0.5f;
-            float mz = (oz + tz) * 0.5f;
-            float dx = tx - ox, dy = ty - oy, dz = tz - oz;
+            float oz = gz + 0.35f * c;
+            float tx_e = gd->last_aim_end[0];
+            float ty_e = gd->last_aim_end[1];
+            float tz_e = gd->last_aim_end[2];
+            float dx = tx_e - ox, dy = ty_e - oy, dz = tz_e - oz;
             float len = sqrtf(dx * dx + dy * dy + dz * dz);
             if (len > 0.5f) {
-                push_box(mx, my, mz, 0.08f, 0.08f, len, 1.0f, 0.55f, 0.15f);
+                float mid_x = (ox + tx_e) * 0.5f;
+                float mid_y = (oy + ty_e) * 0.5f;
+                float mid_z = (oz + tz_e) * 0.5f;
+                float beam_yaw = atan2f(dx, dz);
+                push_box_yaw(mid_x, mid_y, mid_z, 0.11f, 0.11f, len, beam_yaw, 1.0f, 0.52f, 0.14f);
             }
         }
 
-        if (vert_count > MAX_VERTS - 512) mesh_flush();
+        if (vert_count > MAX_VERTS - 768) mesh_flush();
     }
 
     mesh_flush();
@@ -1234,6 +1286,15 @@ static void fire_weapon(void) {
         targets[best_target].hit_timer = 3.5f;
         player.hitmarker_timer = 0.18f;
         audio_play_hit(false);
+    }
+
+    /* Alle levende vagter kan høre skuddet og gå i INVESTIGATE som i testen */
+    for (int i = 0; i < NUM_GUARDS; i++) {
+        if (i == best_guard) continue;
+        Guard *other = &guards[i];
+        if (other->ai.base.state != AI_DEAD) {
+            guard_ai_hear_shot(&other->ai.base, player.x, player.z, other->ai.profile.hearing_radius);
+        }
     }
 }
 
