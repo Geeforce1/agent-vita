@@ -40,8 +40,8 @@ unsigned int sceLibcHeapSize = 8 * 1024 * 1024;
 #define NUM_GUARDS 10
 #define MAX_VERTS 32768
 #define PLAYER_RADIUS 0.65f
-#define GATE_INTERACT_DIST 4.2f
-#define GATE_AUTOCLOSE_DIST 8.5f
+#define GATE_INTERACT_DIST 5.5f
+#define GATE_AUTOCLOSE_DIST 11.0f
 
 #define AUDIO_SAMPLE_RATE 48000
 #define AUDIO_GRAIN 1024
@@ -68,6 +68,10 @@ typedef struct {
     float last_aim_end[3];
     bool has_tracer;
     float tracer_timer;
+    float fire_cooldown;
+    float alert_memory;
+    float cover_timer;
+    float strafe_dir;
 } Guard;
 
 typedef struct {
@@ -579,6 +583,10 @@ static float get_ground_height_at(float x, float z) {
     return base_y;
 }
 
+static bool is_gate_blocking(const SlidingGate *gate) {
+    return gate->slide_offset < gate->slide_max * 0.55f;
+}
+
 static void resolve_wall_collisions(void) {
     float feet_y = player.y - player.eye_height;
 
@@ -598,7 +606,7 @@ static void resolve_wall_collisions(void) {
 
         for (int g = 0; g < 2; g++) {
             const SlidingGate *gate = &gates[g];
-            if (gate->slide_offset < gate->slide_max * 0.65f) {
+            if (is_gate_blocking(gate)) {
                 float gz = gate->z - gate->slide_offset;
                 push_out_box(gate->base_x, gz, gate->width, gate->thickness);
             }
@@ -642,7 +650,7 @@ static void rebuild_guard_boxes(void) {
 
     for (int g = 0; g < 2; g++) {
         const SlidingGate *gate = &gates[g];
-        if (gate->slide_offset < gate->slide_max * 0.65f) {
+        if (is_gate_blocking(gate)) {
             float gz = gate->z - gate->slide_offset;
             GuardAABB3D b;
             b.min_x = gate->base_x - gate->width * 0.5f;
@@ -654,6 +662,35 @@ static void rebuild_guard_boxes(void) {
             guard_boxes[guard_box_count++] = b;
         }
     }
+}
+
+static bool has_line_of_sight(float x0, float y0, float z0, float x1, float y1, float z1) {
+    (void)y0;
+    (void)y1;
+    const int steps = 18;
+    for (int s = 1; s < steps; s++) {
+        float t = (float)s / (float)steps;
+        float px = x0 + (x1 - x0) * t;
+        float pz = z0 + (z1 - z0) * t;
+
+        for (int i = 0; i < NUM_WALLS; i++) {
+            const WallBox *w = &walls[i];
+            if (!w->solid || w->sy < 2.2f) continue;
+            if (fabsf(px - w->x) <= w->sx * 0.5f && fabsf(pz - w->z) <= w->sz * 0.5f) {
+                return false;
+            }
+        }
+        for (int g = 0; g < 2; g++) {
+            const SlidingGate *gate = &gates[g];
+            if (!is_gate_blocking(gate)) continue;
+            float gz = gate->z - gate->slide_offset;
+            if (fabsf(px - gate->base_x) <= gate->width * 0.5f &&
+                fabsf(pz - gz) <= gate->thickness * 0.5f) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 static void activate_nearby_gate(void) {
@@ -691,13 +728,30 @@ static void update_gates(float dt) {
         }
 
         float target = gate->is_open ? gate->slide_max : 0.0f;
-        float speed = 6.5f;
+        float speed = 9.0f;
         if (gate->slide_offset < target) {
             gate->slide_offset += speed * dt;
             if (gate->slide_offset > target) gate->slide_offset = target;
         } else if (gate->slide_offset > target) {
             gate->slide_offset -= speed * dt;
             if (gate->slide_offset < target) gate->slide_offset = target;
+        }
+    }
+}
+
+static void alert_guards_from_noise(float nx, float nz, float radius) {
+    for (int i = 0; i < NUM_GUARDS; i++) {
+        Guard *gd = &guards[i];
+        if (gd->ai.base.state == AI_DEAD) continue;
+        float dx = nx - gd->ai.base.x;
+        float dz = nz - gd->ai.base.z;
+        float dist = sqrtf(dx * dx + dz * dz);
+        if (dist <= radius) {
+            guard_ai_hear_shot(&gd->ai.base, nx, nz, radius);
+            gd->alert_memory = 9.0f;
+            if (gd->ai.base.state != AI_COVER) {
+                gd->ai.base.state = AI_ALERT;
+            }
         }
     }
 }
@@ -729,6 +783,17 @@ static void update_guards(float dt) {
                 gd->has_tracer = false;
             }
         }
+        if (gd->fire_cooldown > 0.0f) {
+            gd->fire_cooldown -= dt;
+        }
+        if (gd->alert_memory > 0.0f) {
+            gd->alert_memory -= dt;
+            if (gd->alert_memory < 0.0f) gd->alert_memory = 0.0f;
+        }
+        if (gd->cover_timer > 0.0f) {
+            gd->cover_timer -= dt;
+            if (gd->cover_timer < 0.0f) gd->cover_timer = 0.0f;
+        }
 
         if (ai->base.state == AI_DEAD) {
             if (gd->fall_angle < 1.35f) {
@@ -753,12 +818,62 @@ static void update_guards(float dt) {
             &fired, &dmg_out, &aim_x, &aim_y, &aim_z
         );
 
+        float dx = player.x - ai->base.x;
+        float dz = player.z - ai->base.z;
+        float dist = sqrtf(dx * dx + dz * dz);
+        bool los = (dist < 62.0f) && has_line_of_sight(
+            ai->base.x, ai->y + ai->eye_height, ai->base.z,
+            player.x, player.y, player.z
+        );
+
+        if (los && player.health > 0.0f) {
+            gd->alert_memory = 9.0f;
+            ai->yaw = atan2f(dx, dz);
+
+            if (gd->cover_timer > 0.0f) {
+                ai->base.state = AI_COVER;
+                ai->crouching = true;
+                ai->base.x += gd->strafe_dir * 2.2f * dt;
+            } else {
+                ai->base.state = AI_ALERT;
+                ai->crouching = false;
+                if (dist > 14.0f) {
+                    ai->base.x += (dx / dist) * 3.1f * dt;
+                    ai->base.z += (dz / dist) * 3.1f * dt;
+                } else {
+                    ai->base.x += (-dz / dist) * gd->strafe_dir * 2.6f * dt;
+                    ai->base.z += (dx / dist) * gd->strafe_dir * 2.6f * dt;
+                }
+            }
+
+            if (gd->fire_cooldown <= 0.0f) {
+                fired = true;
+                dmg_out = (dist < 18.0f) ? 6.5f : 3.8f;
+                aim_x = player.x;
+                aim_y = player.y - 0.2f;
+                aim_z = player.z;
+                gd->fire_cooldown = 0.72f + (i % 3) * 0.14f;
+            }
+        } else if (gd->alert_memory > 0.0f) {
+            ai->base.state = (gd->cover_timer > 0.0f) ? AI_COVER : AI_ALERT;
+            if (dist > 1.2f) {
+                ai->yaw = atan2f(dx, dz);
+                ai->base.x += (dx / dist) * 3.4f * dt;
+                ai->base.z += (dz / dist) * 3.4f * dt;
+            }
+        }
+
+        if (ai->base.x < HARBOR_QUAY_X + 1.2f) ai->base.x = HARBOR_QUAY_X + 1.2f;
+        if (ai->base.x > HARBOR_MAX_X - 1.2f) ai->base.x = HARBOR_MAX_X - 1.2f;
+        if (ai->base.z < HARBOR_MIN_Z + 1.2f) ai->base.z = HARBOR_MIN_Z + 1.2f;
+        if (ai->base.z > HARBOR_MAX_Z - 1.2f) ai->base.z = HARBOR_MAX_Z - 1.2f;
+
         ai->y = get_ground_height_at(ai->base.x, ai->base.z);
 
         float moved = sqrtf((ai->base.x - prev_x) * (ai->base.x - prev_x) +
                             (ai->base.z - prev_z) * (ai->base.z - prev_z));
-        if (moved > 0.001f) {
-            gd->walk_phase += dt * (ai->base.state == AI_COVER ? 9.5f : 6.8f);
+        if (moved > 0.001f || gd->alert_memory > 0.0f) {
+            gd->walk_phase += dt * (ai->base.state == AI_COVER ? 10.0f : 7.5f);
         }
 
         if (fired) {
@@ -766,7 +881,7 @@ static void update_guards(float dt) {
             gd->last_aim_end[1] = aim_y;
             gd->last_aim_end[2] = aim_z;
             gd->has_tracer = true;
-            gd->tracer_timer = 0.14f;
+            gd->tracer_timer = 0.16f;
 
             player.health -= dmg_out;
             if (player.health < 0.0f) player.health = 0.0f;
@@ -806,15 +921,16 @@ static void init_harbor_level(void) {
     player.health = 100.0f;
     player.grounded = true;
 
+    /* Portene matcher hele åbningen mellem pakhusvæggene tæt */
     gates[0].name = "WAREHOUSE_1_GATE";
     gates[0].base_x = 7.5f;
     gates[0].y = 2.6f;
-    gates[0].z = -10.0f;
+    gates[0].z = -9.0f;
     gates[0].slide_offset = 0.0f;
-    gates[0].slide_max = 9.0f;
-    gates[0].width = 1.0f;
+    gates[0].slide_max = 12.0f;
+    gates[0].width = 1.45f;
     gates[0].height = 5.2f;
-    gates[0].thickness = 8.6f;
+    gates[0].thickness = 14.0f;
     gates[0].trigger_radius = GATE_INTERACT_DIST;
     gates[0].is_open = false;
     gates[0].was_open = false;
@@ -822,12 +938,12 @@ static void init_harbor_level(void) {
     gates[1].name = "WAREHOUSE_2_GATE";
     gates[1].base_x = 7.5f;
     gates[1].y = 2.6f;
-    gates[1].z = -70.0f;
+    gates[1].z = -69.5f;
     gates[1].slide_offset = 0.0f;
-    gates[1].slide_max = 9.5f;
-    gates[1].width = 1.0f;
+    gates[1].slide_max = 12.5f;
+    gates[1].width = 1.45f;
     gates[1].height = 5.2f;
-    gates[1].thickness = 9.2f;
+    gates[1].thickness = 15.0f;
     gates[1].trigger_radius = GATE_INTERACT_DIST;
     gates[1].is_open = false;
     gates[1].was_open = false;
@@ -844,7 +960,7 @@ static void init_harbor_level(void) {
         { -9.0f,   20.0f,  2.8f, 16.5f,  2.8f, 0.68f, 0.58f, 0.20f, true},
         { -1.0f,   20.0f, 16.0f,  1.3f,  2.2f, 0.62f, 0.52f, 0.18f, true},
         {  7.5f,    1.0f,  1.4f,  7.2f,  6.0f, 0.36f, 0.33f, 0.30f, true},
-        {  7.5f,  -20.0f,  1.4f,  7.2f,  8.0f, 0.36f, 0.33f, 0.30f, true},
+        {  7.5f,  -19.0f,  1.4f,  7.2f,  6.0f, 0.36f, 0.33f, 0.30f, true},
         { 26.0f,  -10.0f,  1.4f,  7.2f, 28.0f, 0.36f, 0.33f, 0.30f, true},
         { 16.75f,   4.0f, 19.9f,  7.2f,  1.4f, 0.34f, 0.31f, 0.28f, true},
         { 16.75f, -24.0f, 19.9f,  7.2f,  1.4f, 0.34f, 0.31f, 0.28f, true},
@@ -852,7 +968,7 @@ static void init_harbor_level(void) {
         { 21.0f,  -16.0f,  3.4f,  2.2f,  6.4f, 0.42f, 0.35f, 0.25f, true},
         { -6.5f,  -36.0f,  3.2f,  2.5f,  8.5f, 0.26f, 0.34f, 0.40f, true},
         {  1.5f,  -44.0f,  4.4f,  2.4f,  4.2f, 0.40f, 0.36f, 0.30f, true},
-        {  7.5f,  -58.0f,  1.4f,  7.6f,  6.0f, 0.31f, 0.34f, 0.37f, true},
+        {  7.5f,  -58.0f,  1.4f,  7.6f,  8.0f, 0.31f, 0.34f, 0.37f, true},
         {  7.5f,  -81.0f,  1.4f,  7.6f,  8.0f, 0.31f, 0.34f, 0.37f, true},
         { 27.5f,  -70.0f,  1.4f,  7.6f, 30.0f, 0.31f, 0.34f, 0.37f, true},
         { 17.5f,  -55.0f, 21.4f,  7.6f,  1.4f, 0.29f, 0.32f, 0.35f, true},
@@ -865,13 +981,14 @@ static void init_harbor_level(void) {
     };
     memcpy(walls, wall_defs, sizeof(wall_defs));
 
+    /* Alle hoppekasser ligger inde på land (x > HARBOR_QUAY_X) */
     PlatformBox plat_defs[NUM_PLATFORMS] = {
-        { -8.2f,  -1.0f, 4.2f, 3.6f, 1.15f, 0.44f, 0.39f, 0.24f},
-        {  8.2f,  -1.0f, 4.2f, 3.6f, 1.15f, 0.44f, 0.39f, 0.24f},
-        {-19.0f,  -7.5f, 5.2f, 5.0f, 1.35f, 0.48f, 0.43f, 0.26f},
-        { 19.0f,  -7.5f, 5.2f, 5.0f, 1.35f, 0.48f, 0.43f, 0.26f},
-        {-14.5f, -40.0f, 5.5f, 4.5f, 1.25f, 0.44f, 0.39f, 0.24f},
-        { 14.5f, -40.0f, 5.5f, 4.5f, 1.25f, 0.44f, 0.39f, 0.24f},
+        { -4.8f,   56.0f, 4.4f, 4.0f, 1.15f, 0.52f, 0.34f, 0.20f},
+        {  2.5f,   27.0f, 4.2f, 3.8f, 1.25f, 0.26f, 0.46f, 0.56f},
+        { 12.5f,  -12.0f, 4.6f, 4.2f, 1.15f, 0.50f, 0.41f, 0.22f},
+        { 19.5f,   -2.0f, 4.2f, 3.8f, 1.35f, 0.54f, 0.45f, 0.24f},
+        { -2.5f,  -32.0f, 4.8f, 4.2f, 1.20f, 0.44f, 0.39f, 0.26f},
+        { 14.5f,  -70.0f, 4.4f, 4.0f, 1.25f, 0.48f, 0.36f, 0.24f},
     };
     memcpy(platforms, plat_defs, sizeof(plat_defs));
 
@@ -904,18 +1021,22 @@ static void init_harbor_level(void) {
         gd->fall_angle = 0.0f;
         gd->has_tracer = false;
         gd->tracer_timer = 0.0f;
+        gd->fire_cooldown = 0.35f + (i % 4) * 0.12f;
+        gd->alert_memory = 0.0f;
+        gd->cover_timer = 0.0f;
+        gd->strafe_dir = (i % 2 == 0) ? 1.0f : -1.0f;
     }
 }
 
 static void setup_harbor_atmosphere(void) {
-    glClearColor(0.16f, 0.25f, 0.32f, 1.0f);
+    glClearColor(0.14f, 0.24f, 0.32f, 1.0f);
 
-    GLfloat fog_color[4] = {0.16f, 0.25f, 0.32f, 1.0f};
+    GLfloat fog_color[4] = {0.14f, 0.24f, 0.32f, 1.0f};
     glEnable(GL_FOG);
     glFogi(GL_FOG_MODE, GL_LINEAR);
     glFogfv(GL_FOG_COLOR, fog_color);
-    glFogf(GL_FOG_START, 26.0f);
-    glFogf(GL_FOG_END, 210.0f);
+    glFogf(GL_FOG_START, 30.0f);
+    glFogf(GL_FOG_END, 220.0f);
 }
 
 static void draw_harbor_world(void) {
@@ -923,13 +1044,13 @@ static void draw_harbor_world(void) {
 
     float span_z = HARBOR_MAX_Z - HARBOR_MIN_Z;
     float mid_z  = (HARBOR_MAX_Z + HARBOR_MIN_Z) * 0.5f;
-
-    /* Vandflade langs hele havnebassinet */
-    push_box(-65.0f, HARBOR_WATER_Y - 0.18f, mid_z, 110.0f, 0.36f, span_z + 140.0f, 0.05f, 0.20f, 0.30f);
-
-    /* Havnekaj (x fra HARBOR_QUAY_X til HARBOR_MAX_X) */
     float quay_w = HARBOR_MAX_X - HARBOR_QUAY_X;
     float quay_cx = (HARBOR_QUAY_X + HARBOR_MAX_X) * 0.5f;
+
+    /* Vand hele vejen rundt om havnen */
+    push_box(0.0f, HARBOR_WATER_Y - 0.18f, mid_z, 540.0f, 0.36f, 540.0f, 0.05f, 0.21f, 0.31f);
+
+    /* Havnekaj */
     push_box(quay_cx, -1.75f, mid_z, quay_w, 3.5f, span_z, 0.20f, 0.23f, 0.26f);
     push_box(quay_cx,  0.02f, mid_z, quay_w - 0.6f, 0.06f, span_z, 0.16f, 0.18f, 0.21f);
 
@@ -952,17 +1073,20 @@ static void draw_harbor_world(void) {
         if (vert_count > MAX_VERTS - 512) mesh_flush();
     }
 
+    /* Kasser på land som man kan hoppe op på */
     for (int i = 0; i < NUM_PLATFORMS; i++) {
         const PlatformBox *p = &platforms[i];
         push_box(p->x, p->top_y * 0.5f, p->z, p->sx, p->top_y, p->sz, p->r, p->g, p->b);
+        push_box(p->x, p->top_y + 0.02f, p->z, p->sx - 0.35f, 0.04f, p->sz - 0.35f,
+                 p->r * 1.22f, p->g * 1.22f, p->b * 1.22f);
     }
 
-    /* Skydeporte til pakhusene */
+    /* Skydeporte flush mod væg-enderne */
     for (int g = 0; g < 2; g++) {
         const SlidingGate *gate = &gates[g];
         float gz = gate->z - gate->slide_offset;
 
-        push_box(gate->base_x, gate->height + 0.35f, gate->z, gate->width + 0.5f, 0.7f, gate->thickness + 0.6f, 0.92f, 0.66f, 0.12f);
+        push_box(gate->base_x, gate->height + 0.35f, gate->z, gate->width + 0.5f, 0.7f, gate->thickness + 0.8f, 0.92f, 0.66f, 0.12f);
 
         if (gate->is_open) {
             push_box(gate->base_x, gate->y, gz, gate->width, gate->height, gate->thickness, 0.12f, 0.78f, 0.86f);
@@ -998,8 +1122,8 @@ static void draw_guards(void) {
         float base_y = ai->y + crouch_drop;
 
         float flash = (gd->hit_flash > 0.0f) ? 1.0f : 0.0f;
-        float vest_r = flash ? 1.0f : ((st == AI_ALERT) ? 0.46f : ((st == AI_COVER) ? 0.56f : 0.20f));
-        float vest_g = flash ? 0.92f : ((st == AI_ALERT) ? 0.18f : ((st == AI_COVER) ? 0.42f : 0.26f));
+        float vest_r = flash ? 1.0f : ((st == AI_ALERT) ? 0.52f : ((st == AI_COVER) ? 0.58f : 0.20f));
+        float vest_g = flash ? 0.92f : ((st == AI_ALERT) ? 0.18f : ((st == AI_COVER) ? 0.44f : 0.26f));
         float vest_b = flash ? 0.55f : ((st == AI_ALERT) ? 0.16f : ((st == AI_COVER) ? 0.15f : 0.24f));
 
         for (int side = -1; side <= 1; side += 2) {
@@ -1033,7 +1157,7 @@ static void draw_guards(void) {
             if (len > 0.5f) {
                 float beam_yaw = atan2f(dx, dz);
                 push_box_yaw((ox + tx_e) * 0.5f, (oy + ty_e) * 0.5f, (oz + tz_e) * 0.5f,
-                             0.11f, 0.11f, len, beam_yaw, 1.0f, 0.52f, 0.14f);
+                             0.12f, 0.12f, len, beam_yaw, 1.0f, 0.48f, 0.12f);
             }
         }
 
@@ -1072,6 +1196,9 @@ static void fire_weapon(void) {
     player.muzzle_flash = 0.08f;
     player.recoil = 1.0f;
     audio_play_shot();
+
+    /* Alle vagter i hørevidde reagerer på skudlarm */
+    alert_guards_from_noise(player.x, player.z, 55.0f);
 
     float yaw_r = DEG2RAD(player.yaw);
     float pitch_r = DEG2RAD(player.pitch);
@@ -1113,23 +1240,19 @@ static void fire_weapon(void) {
         Guard *gd = &guards[best_guard];
         guard_ai_3d_apply_hit(&gd->ai, 50, best_headshot, player.x, player.y, player.z);
         gd->hit_flash = 0.16f;
+        gd->cover_timer = 2.6f;
+        gd->alert_memory = 12.0f;
+        gd->strafe_dir = -gd->strafe_dir;
 
         if (gd->ai.base.state == AI_DEAD) {
             player.score += best_headshot ? 200 : 100;
             player.hits++;
         } else {
             player.score += best_headshot ? 100 : 50;
+            gd->ai.base.state = AI_COVER;
         }
         player.hitmarker_timer = 0.22f;
         audio_play_hit(best_headshot);
-    }
-
-    for (int i = 0; i < NUM_GUARDS; i++) {
-        if (i == best_guard) continue;
-        Guard *other = &guards[i];
-        if (other->ai.base.state != AI_DEAD) {
-            guard_ai_hear_shot(&other->ai.base, player.x, player.z, other->ai.profile.hearing_radius);
-        }
     }
 }
 
