@@ -27,15 +27,18 @@ unsigned int sceLibcHeapSize = 8 * 1024 * 1024;
 #define SCREEN_H 544
 #define DEG2RAD(x) ((x) * 0.017453292519943295f)
 
-#define DAM_MIN_X -26.0f
-#define DAM_MAX_X  26.0f
-#define DAM_MIN_Z -118.0f
-#define DAM_MAX_Z  68.0f
+#define DAM_MIN_X -36.0f
+#define DAM_MAX_X  30.0f
+#define DAM_MIN_Z -136.0f
+#define DAM_MAX_Z  98.0f
 
-#define NUM_WALLS 16
+#define HARBOR_WATER_Y -0.45f
+#define HARBOR_QUAY_X  -10.0f
+
+#define NUM_WALLS 27
 #define NUM_PLATFORMS 6
 #define NUM_TARGETS 6
-#define NUM_GUARDS 6
+#define NUM_GUARDS 10
 #define MAX_VERTS 32768
 #define PLAYER_RADIUS 0.65f
 #define CONSOLE_RADIUS 4.8f
@@ -646,8 +649,8 @@ static void resolve_wall_collisions(void) {
         for (int g = 0; g < 2; g++) {
             const SlidingGate *gate = &gates[g];
             if (gate->slide_offset < gate->slide_max * 0.85f) {
-                float gx = gate->base_x + gate->slide_offset;
-                push_out_box(gx, gate->z, gate->width, gate->thickness);
+                float gz = gate->z - gate->slide_offset;
+                push_out_box(gate->base_x, gz, gate->width, gate->thickness);
             }
         }
 
@@ -690,14 +693,14 @@ static void rebuild_guard_boxes(void) {
     for (int g = 0; g < 2; g++) {
         const SlidingGate *gate = &gates[g];
         if (gate->slide_offset < gate->slide_max * 0.85f) {
-            float gx = gate->base_x + gate->slide_offset;
+            float gz = gate->z - gate->slide_offset;
             GuardAABB3D b;
-            b.min_x = gx - gate->width * 0.5f;
-            b.max_x = gx + gate->width * 0.5f;
+            b.min_x = gate->base_x - gate->width * 0.5f;
+            b.max_x = gate->base_x + gate->width * 0.5f;
             b.min_y = 0.0f;
             b.max_y = gate->height;
-            b.min_z = gate->z - gate->thickness * 0.5f;
-            b.max_z = gate->z + gate->thickness * 0.5f;
+            b.min_z = gz - gate->thickness * 0.5f;
+            b.max_z = gz + gate->thickness * 0.5f;
             guard_boxes[guard_box_count++] = b;
         }
     }
@@ -861,10 +864,10 @@ static void update_moving_targets(float dt) {
 static void init_dam_level(void) {
     world_time = 0.0f;
     memset(&player, 0, sizeof(player));
-    player.x = 0.0f;
+    player.x = -2.0f;
     player.eye_height = 2.0f;
     player.y = player.eye_height;
-    player.z = 58.0f;
+    player.z = 95.0f;
     player.max_health = 100.0f;
     player.health = 100.0f;
     player.grounded = true;
@@ -875,55 +878,60 @@ static void init_dam_level(void) {
     console_node.radius = CONSOLE_RADIUS;
     console_node.active = false;
 
-    gates[0].name = "SOUTH_GATE";
-    gates[0].base_x = 0.0f;
+    gates[0].name = "WAREHOUSE_1_GATE";
+    gates[0].base_x = 7.5f;
     gates[0].y = 2.6f;
-    gates[0].z = 10.0f;
+    gates[0].z = -10.0f;
     gates[0].slide_offset = 0.0f;
-    gates[0].slide_max = 8.4f;
-    gates[0].width = 8.6f;
+    gates[0].slide_max = 9.0f;
+    gates[0].width = 1.3f;
     gates[0].height = 5.2f;
-    gates[0].thickness = 1.2f;
+    gates[0].thickness = 8.6f;
     gates[0].trigger_radius = GATE_INTERACT_DIST;
     gates[0].is_open = false;
     gates[0].was_open = false;
 
-    gates[1].name = "NORTH_GATE";
-    gates[1].base_x = 0.0f;
+    gates[1].name = "WAREHOUSE_2_GATE";
+    gates[1].base_x = 7.5f;
     gates[1].y = 2.6f;
-    gates[1].z = -25.0f;
+    gates[1].z = -70.0f;
     gates[1].slide_offset = 0.0f;
-    gates[1].slide_max = 8.4f;
-    gates[1].width = 8.6f;
+    gates[1].slide_max = 9.5f;
+    gates[1].width = 1.3f;
     gates[1].height = 5.2f;
-    gates[1].thickness = 1.2f;
+    gates[1].thickness = 9.2f;
     gates[1].trigger_radius = GATE_INTERACT_DIST;
     gates[1].is_open = false;
     gates[1].was_open = false;
 
     WallBox wall_defs[NUM_WALLS] = {
-        {-8.4f,  10.0f,  8.4f, 6.2f, 1.4f, 0.36f, 0.40f, 0.44f, true},
-        { 8.4f,  10.0f,  8.4f, 6.2f, 1.4f, 0.36f, 0.40f, 0.44f, true},
-
-        {-8.4f, -25.0f,  8.4f, 6.2f, 1.4f, 0.36f, 0.40f, 0.44f, true},
-        { 8.4f, -25.0f,  8.4f, 6.2f, 1.4f, 0.36f, 0.40f, 0.44f, true},
-
-        {-12.5f, -7.5f,  1.4f, 6.2f, 36.4f, 0.33f, 0.37f, 0.41f, true},
-        { 12.5f, -7.5f,  1.4f, 6.2f, 36.4f, 0.33f, 0.37f, 0.41f, true},
-
-        {-8.4f,  10.0f,  8.4f, 0.7f, 2.2f, 0.22f, 0.25f, 0.29f, false},
-        { 8.4f,  10.0f,  8.4f, 0.7f, 2.2f, 0.22f, 0.25f, 0.29f, false},
-        {-8.4f, -25.0f,  8.4f, 0.7f, 2.2f, 0.22f, 0.25f, 0.29f, false},
-        { 8.4f, -25.0f,  8.4f, 0.7f, 2.2f, 0.22f, 0.25f, 0.29f, false},
-
-        { -6.2f, -7.5f,  3.2f, 1.2f, 1.1f, 0.30f, 0.34f, 0.38f, true},
-        {  6.2f, -7.5f,  3.2f, 1.2f, 1.1f, 0.30f, 0.34f, 0.38f, true},
-
-        {-14.0f, -56.0f, 7.0f, 1.5f, 1.5f, 0.46f, 0.42f, 0.26f, true},
-        { 14.0f, -56.0f, 7.0f, 1.5f, 1.5f, 0.46f, 0.42f, 0.26f, true},
-
-        {-24.5f, -96.0f, 3.2f, 9.0f, 3.2f, 0.28f, 0.32f, 0.36f, true},
-        { 24.5f, -96.0f, 3.2f, 9.0f, 3.2f, 0.28f, 0.32f, 0.36f, true},
+        {-14.2f,   72.0f,  4.2f,  3.4f, 22.0f, 0.22f, 0.25f, 0.29f, false},
+        {-14.2f,   14.0f,  4.6f,  3.8f, 26.0f, 0.30f, 0.22f, 0.19f, false},
+        {-14.2f,  -48.0f,  4.4f,  3.6f, 24.0f, 0.19f, 0.27f, 0.32f, false},
+        { -7.5f,   82.0f,  3.0f,  2.6f,  8.5f, 0.56f, 0.24f, 0.19f, true},
+        {  1.5f,   64.0f,  3.0f,  2.6f,  9.5f, 0.22f, 0.42f, 0.54f, true},
+        { -5.5f,   50.0f,  4.2f,  2.5f,  4.6f, 0.38f, 0.34f, 0.28f, true},
+        {  2.2f,   38.0f,  3.2f,  2.6f,  8.0f, 0.48f, 0.42f, 0.22f, true},
+        { -8.0f,   30.0f,  2.8f,  2.2f,  3.2f, 0.35f, 0.37f, 0.39f, true},
+        { -9.0f,   20.0f,  2.8f, 16.5f,  2.8f, 0.68f, 0.58f, 0.20f, true},
+        { -1.0f,   20.0f, 16.0f,  1.3f,  2.2f, 0.62f, 0.52f, 0.18f, true},
+        {  7.5f,  -10.0f,  1.4f,  7.2f, 28.0f, 0.36f, 0.33f, 0.30f, true},
+        { 26.0f,  -10.0f,  1.4f,  7.2f, 28.0f, 0.36f, 0.33f, 0.30f, true},
+        { 16.75f,   4.0f, 19.9f,  7.2f,  1.4f, 0.34f, 0.31f, 0.28f, true},
+        { 16.75f, -24.0f, 19.9f,  7.2f,  1.4f, 0.34f, 0.31f, 0.28f, true},
+        { 14.0f,   -5.0f,  4.2f,  2.4f,  4.2f, 0.45f, 0.37f, 0.27f, true},
+        { 21.0f,  -16.0f,  3.4f,  2.2f,  6.4f, 0.42f, 0.35f, 0.25f, true},
+        { -6.5f,  -36.0f,  3.2f,  2.5f,  8.5f, 0.26f, 0.34f, 0.40f, true},
+        {  1.5f,  -44.0f,  4.4f,  2.4f,  4.2f, 0.40f, 0.36f, 0.30f, true},
+        {  7.5f,  -70.0f,  1.4f,  7.6f, 30.0f, 0.31f, 0.34f, 0.37f, true},
+        { 27.5f,  -70.0f,  1.4f,  7.6f, 30.0f, 0.31f, 0.34f, 0.37f, true},
+        { 17.5f,  -55.0f, 21.4f,  7.6f,  1.4f, 0.29f, 0.32f, 0.35f, true},
+        { 17.5f,  -85.0f, 21.4f,  7.6f,  1.4f, 0.29f, 0.32f, 0.35f, true},
+        { 15.5f,  -65.0f,  2.2f,  7.6f,  2.2f, 0.38f, 0.41f, 0.44f, true},
+        { 15.5f,  -75.0f,  2.2f,  7.6f,  2.2f, 0.38f, 0.41f, 0.44f, true},
+        { 22.5f,  -71.0f,  3.8f,  2.5f,  8.0f, 0.54f, 0.27f, 0.22f, true},
+        { -7.0f, -104.0f,  4.8f,  2.8f, 11.0f, 0.54f, 0.27f, 0.22f, true},
+        { -5.5f, -128.0f,  8.0f, 12.5f,  8.0f, 0.78f, 0.79f, 0.80f, true},
     };
     memcpy(walls, wall_defs, sizeof(wall_defs));
 
@@ -962,12 +970,16 @@ static void init_dam_level(void) {
     }
 
     struct { float x, z, min_x, max_x, speed; } guard_defs[NUM_GUARDS] = {
-        {  0.0f,  26.0f, -14.0f,  14.0f, 3.2f},
-        { -5.0f,   2.0f,  -9.8f,  -3.5f, 2.6f},
-        {  5.0f, -16.0f,   3.5f,   9.8f, 2.6f},
-        {-19.0f,  -7.5f, -23.0f, -15.5f, 2.4f},
-        { 19.0f,  -7.5f,  15.5f,  23.0f, 2.4f},
-        {  0.0f, -66.0f, -18.0f,  18.0f, 3.6f},
+        {  -2.0f,   86.0f,  -8.0f,  4.0f, 2.8f},
+        {  -6.0f,   60.0f, -12.0f,  0.0f, 2.8f},
+        {   2.0f,   46.0f,  -4.0f,  8.0f, 2.8f},
+        {  -3.0f,   12.0f,  -9.0f,  3.0f, 2.8f},
+        {  22.2f,   -7.9f,  16.2f, 28.2f, 2.8f},
+        {  20.4f,  -19.6f,  14.4f, 26.4f, 2.8f},
+        {  -5.5f,  -48.0f, -11.5f,  0.5f, 2.8f},
+        {  14.0f,  -64.0f,   8.0f, 20.0f, 2.8f},
+        {  22.0f,  -76.0f,  16.0f, 28.0f, 2.8f},
+        {  24.3f, -120.0f,  18.3f, 30.3f, 2.8f},
     };
 
     Guard3DProfile profile = guard_3d_profile_classic();
@@ -1056,6 +1068,7 @@ static void draw_dam_and_water(void) {
 
     push_box(-95.0f, -2.9f, -25.0f, 140.0f, 0.4f, 280.0f, 0.04f, 0.12f, 0.18f);
     push_box( 95.0f, -2.9f, -25.0f, 140.0f, 0.4f, 280.0f, 0.04f, 0.12f, 0.18f);
+    push_box(-24.6f, HARBOR_WATER_Y - 0.15f, -20.0f, 28.8f, 0.3f, 230.0f, 0.07f, 0.22f, 0.32f);
 
     float span_z = DAM_MAX_Z - DAM_MIN_Z;
     float mid_z  = (DAM_MAX_Z + DAM_MIN_Z) * 0.5f;
@@ -1084,7 +1097,9 @@ static void draw_dam_and_water(void) {
 
     for (int i = 0; i < NUM_WALLS; i++) {
         const WallBox *w = &walls[i];
-        push_box(w->x, w->sy * 0.5f, w->z, w->sx, w->sy, w->sz, w->r, w->g, w->b);
+        bool is_ship = (!w->solid && w->x < HARBOR_QUAY_X);
+        float base_y = is_ship ? (HARBOR_WATER_Y + w->sy * 0.38f) : (w->sy * 0.5f);
+        push_box(w->x, base_y, w->z, w->sx, w->sy, w->sz, w->r, w->g, w->b);
 
         if (w->solid && w->sy >= 5.0f) {
             push_box(w->x, 0.35f, w->z, w->sx + 0.14f, 0.7f, w->sz + 0.14f, 0.13f, 0.15f, 0.18f);
@@ -1103,15 +1118,15 @@ static void draw_dam_and_water(void) {
 
     for (int g = 0; g < 2; g++) {
         const SlidingGate *gate = &gates[g];
-        float gx = gate->base_x + gate->slide_offset;
+        float gz = gate->z - gate->slide_offset;
         if (gate->is_open) {
-            push_box(gx, gate->y, gate->z, gate->width, gate->height, gate->thickness,
+            push_box(gate->base_x, gate->y, gz, gate->width, gate->height, gate->thickness,
                      0.14f, 0.52f, 0.60f);
         } else {
-            push_box(gx, gate->y, gate->z, gate->width, gate->height, gate->thickness,
+            push_box(gate->base_x, gate->y, gz, gate->width, gate->height, gate->thickness,
                      0.46f, 0.25f, 0.14f);
         }
-        push_box(gx, 1.1f, gate->z, gate->width + 0.12f, 0.28f, gate->thickness + 0.12f,
+        push_box(gate->base_x, 1.1f, gz, gate->width + 0.12f, 0.28f, gate->thickness + 0.12f,
                  0.82f, 0.62f, 0.14f);
     }
 
@@ -1145,7 +1160,6 @@ static void draw_guards(void) {
         float vest_g = flash ? 0.92f : ((st == AI_ALERT) ? 0.18f : ((st == AI_COVER) ? 0.42f : 0.26f));
         float vest_b = flash ? 0.55f : ((st == AI_ALERT) ? 0.16f : ((st == AI_COVER) ? 0.15f : 0.24f));
 
-        /* Ben og støvler */
         for (int side = -1; side <= 1; side += 2) {
             float lx = side * 0.23f;
             float lz = (side < 0) ? swing : -swing;
@@ -1162,12 +1176,10 @@ static void draw_guards(void) {
             push_box_yaw(bwx, base_y + rot_y - 0.42f, bwz, 0.27f, 0.20f, 0.36f, yaw, 0.08f, 0.09f, 0.11f);
         }
 
-        /* Hofter / bælte */
         float hip_y = 0.98f * cf;
         float hip_z = 0.98f * sf;
         push_box_yaw(gx + hip_z * s, base_y + hip_y, gz + hip_z * c, 0.72f, 0.16f, 0.42f, yaw, 0.10f, 0.11f, 0.12f);
 
-        /* Overkrop og vest */
         float torso_y = 1.48f;
         float torso_z = 0.0f;
         float ty = torso_y * cf - torso_z * sf;
@@ -1177,7 +1189,6 @@ static void draw_guards(void) {
         push_box_yaw(tx, base_y + ty, tzz, 0.76f, 0.94f, 0.44f, yaw, vest_r, vest_g, vest_b);
         push_box_yaw(tx, base_y + ty + 0.04f, tzz + 0.04f * cf, 0.82f, 0.52f, 0.48f, yaw, 0.15f, 0.17f, 0.20f);
 
-        /* Skulderpuder + riffelarm */
         for (int side = -1; side <= 1; side += 2) {
             float sx = side * 0.44f;
             float sy = 1.84f * cf;
@@ -1200,7 +1211,6 @@ static void draw_guards(void) {
         float mzz = gz - 0.28f * s + mz_z * c;
         push_box_yaw(mx, base_y + mz_y, mzz, 0.09f, 0.09f, 0.36f, yaw, 0.55f, 0.58f, 0.62f);
 
-        /* Hals + hoved */
         float neck_y = 1.98f * cf;
         float neck_z = 1.98f * sf;
         push_box_yaw(gx + neck_z * s, base_y + neck_y, gz + neck_z * c, 0.22f, 0.14f, 0.22f, yaw, 0.72f, 0.56f, 0.45f);
@@ -1679,54 +1689,50 @@ int main(int argc, char *argv[]) {
         float target_eye = ground_y + (player.crouching ? 1.05f : 2.0f);
 
         float pre_land_vel_y = player.vel_y;
-        bool was_grounded = player.grounded;
-
-        player.vel_y -= 22.0f * dt;
+        player.vel_y -= 24.0f * dt;
         player.y += player.vel_y * dt;
         if (player.y <= target_eye) {
+            if (!player.grounded && pre_land_vel_y < -4.0f) {
+                audio_play_land(fabsf(pre_land_vel_y) / 14.0f);
+            }
             player.y = target_eye;
             player.vel_y = 0.0f;
             player.grounded = true;
-            if (!was_grounded) {
-                float impact = fabsf(pre_land_vel_y) / 9.5f;
-                audio_play_land(impact);
-            }
-        } else {
-            player.grounded = false;
         }
+        player.eye_height = player.y - ground_y;
 
         if ((pad.buttons & SCE_CTRL_RTRIGGER) && fire_cooldown <= 0.0f) {
             fire_weapon();
-            fire_cooldown = 0.22f;
+            fire_cooldown = 0.16f;
         }
 
         update_gates(dt);
         update_console_auto();
-        update_guards(dt);
         update_moving_targets(dt);
+        update_guards(dt);
 
-        glViewport(0, 0, SCREEN_W, SCREEN_H);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
         float aspect = (float)SCREEN_W / (float)SCREEN_H;
-        float fov = DEG2RAD(current_fov);
-        float top = tanf(fov * 0.5f) * 0.2f;
+        float fov_rad = DEG2RAD(current_fov);
+        float top = tanf(fov_rad * 0.5f) * 0.12f;
         float right = top * aspect;
-        glFrustum(-right, right, -top, top, 0.2f, 240.0f);
+        glFrustum(-right, right, -top, top, 0.12f, 380.0f);
 
         glMatrixMode(GL_MODELVIEW);
         glLoadIdentity();
+        float bob_offset = player.grounded ? (sinf(player.bob_phase) * 0.055f * player.move_spread) : 0.0f;
         glRotatef(-player.pitch, 1.0f, 0.0f, 0.0f);
-        glRotatef(-player.yaw,   0.0f, 1.0f, 0.0f);
-        glTranslatef(-player.x, -player.y, -player.z);
+        glRotatef(-player.yaw, 0.0f, 1.0f, 0.0f);
+        glTranslatef(-player.x, -(player.y + bob_offset), -player.z);
 
         draw_horizon_mountains();
         draw_dam_and_water();
         draw_console_node();
-        draw_guards();
         draw_targets();
+        draw_guards();
         draw_viewmodel();
         draw_hud();
 
@@ -1735,6 +1741,5 @@ int main(int argc, char *argv[]) {
     }
 
     audio_shutdown();
-    sceKernelExitProcess(0);
     return 0;
 }
