@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "guard_ai.h"
@@ -168,8 +169,11 @@ static SlidingGate gates[2];
 static float world_time = 0.0f;
 static AudioEngine audio_engine;
 
+static GLuint guard_tex = 0;
+
 static float vert_buf[MAX_VERTS * 3];
 static float color_buf[MAX_VERTS * 3];
+static float uv_buf[MAX_VERTS * 2];
 static int vert_count = 0;
 
 static float fast_noise(unsigned int *seed) {
@@ -420,19 +424,52 @@ static void audio_play_door(bool opening) {
     audio_engine.door_env = 0.90f;
 }
 
+static void init_procedural_textures(void) {
+    const int W = 128, H = 128;
+    uint8_t *tex = (uint8_t *)malloc((size_t)W * H * 3);
+    if (!tex) return;
+
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            int idx = (y * W + x) * 3;
+            int weave = ((x + y) & 3) ? 14 : -10;
+            int camo = ((x / 16) * 7 + (y / 12) * 13) % 31;
+            int stripe = (y % 32 == 0) ? -22 : 0;
+            int v = 215 + weave + camo + stripe;
+            if (v < 90) v = 90;
+            if (v > 255) v = 255;
+            tex[idx + 0] = (uint8_t)v;
+            tex[idx + 1] = (uint8_t)(v * 0.96f);
+            tex[idx + 2] = (uint8_t)(v * 0.92f);
+        }
+    }
+
+    glGenTextures(1, &guard_tex);
+    glBindTexture(GL_TEXTURE_2D, guard_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, W, H, 0, GL_RGB, GL_UNSIGNED_BYTE, tex);
+    free(tex);
+}
+
 static void mesh_reset(void) {
     vert_count = 0;
 }
 
-static void push_vertex(float x, float y, float z, float r, float g, float b) {
+static void push_vertex(float x, float y, float z, float r, float g, float b, float u, float v) {
     if (vert_count >= MAX_VERTS) return;
     int i3 = vert_count * 3;
+    int i2 = vert_count * 2;
     vert_buf[i3 + 0] = x;
     vert_buf[i3 + 1] = y;
     vert_buf[i3 + 2] = z;
     color_buf[i3 + 0] = r;
     color_buf[i3 + 1] = g;
     color_buf[i3 + 2] = b;
+    uv_buf[i2 + 0] = u;
+    uv_buf[i2 + 1] = v;
     vert_count++;
 }
 
@@ -441,13 +478,13 @@ static void push_quad_3d(float x0, float y0, float z0,
                          float x2, float y2, float z2,
                          float x3, float y3, float z3,
                          float r, float g, float b) {
-    push_vertex(x0, y0, z0, r, g, b);
-    push_vertex(x1, y1, z1, r, g, b);
-    push_vertex(x2, y2, z2, r, g, b);
+    push_vertex(x0, y0, z0, r, g, b, 0.0f, 0.0f);
+    push_vertex(x1, y1, z1, r, g, b, 1.0f, 0.0f);
+    push_vertex(x2, y2, z2, r, g, b, 1.0f, 1.0f);
 
-    push_vertex(x0, y0, z0, r, g, b);
-    push_vertex(x2, y2, z2, r, g, b);
-    push_vertex(x3, y3, z3, r, g, b);
+    push_vertex(x0, y0, z0, r, g, b, 0.0f, 0.0f);
+    push_vertex(x2, y2, z2, r, g, b, 1.0f, 1.0f);
+    push_vertex(x3, y3, z3, r, g, b, 0.0f, 1.0f);
 }
 
 static void push_box(float cx, float cy, float cz, float sx, float sy, float sz,
@@ -507,8 +544,14 @@ static void push_box_yaw(float cx, float cy, float cz, float sx, float sy, float
     }
 }
 
-static void mesh_flush(void) {
+static void mesh_flush_textured(bool textured) {
     if (vert_count <= 0) return;
+    if (textured && guard_tex != 0) {
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, guard_tex);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glTexCoordPointer(2, GL_FLOAT, 0, uv_buf);
+    }
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_COLOR_ARRAY);
     glVertexPointer(3, GL_FLOAT, 0, vert_buf);
@@ -516,7 +559,15 @@ static void mesh_flush(void) {
     glDrawArrays(GL_TRIANGLES, 0, vert_count);
     glDisableClientState(GL_VERTEX_ARRAY);
     glDisableClientState(GL_COLOR_ARRAY);
+    if (textured && guard_tex != 0) {
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        glDisable(GL_TEXTURE_2D);
+    }
     mesh_reset();
+}
+
+static void mesh_flush(void) {
+    mesh_flush_textured(false);
 }
 
 static float deadzone(int v) {
@@ -597,6 +648,25 @@ static void resolve_wall_collisions(void) {
             if (gate->slide_offset < gate->slide_max * 0.85f) {
                 float gx = gate->base_x + gate->slide_offset;
                 push_out_box(gx, gate->z, gate->width, gate->thickness);
+            }
+        }
+
+        for (int i = 0; i < NUM_GUARDS; i++) {
+            const Guard *gd = &guards[i];
+            if (gd->ai.base.state == AI_DEAD) continue;
+            float dx = player.x - gd->ai.base.x;
+            float dz = player.z - gd->ai.base.z;
+            float min_r = PLAYER_RADIUS + 0.72f;
+            float d2 = dx * dx + dz * dz;
+            if (d2 < min_r * min_r) {
+                float d = sqrtf(d2);
+                if (d > 1e-4f) {
+                    float push = min_r - d;
+                    player.x += (dx / d) * push;
+                    player.z += (dz / d) * push;
+                } else {
+                    player.z += min_r;
+                }
             }
         }
     }
@@ -746,6 +816,27 @@ static void update_guards(float dt) {
 
             player.health -= dmg_out;
             if (player.health < 0.0f) player.health = 0.0f;
+        }
+    }
+
+    for (int i = 0; i < NUM_GUARDS; i++) {
+        if (guards[i].ai.base.state == AI_DEAD) continue;
+        for (int j = i + 1; j < NUM_GUARDS; j++) {
+            if (guards[j].ai.base.state == AI_DEAD) continue;
+            float dx = guards[j].ai.base.x - guards[i].ai.base.x;
+            float dz = guards[j].ai.base.z - guards[i].ai.base.z;
+            float min_d = 1.55f;
+            float d2 = dx * dx + dz * dz;
+            if (d2 < min_d * min_d) {
+                float d = sqrtf(d2);
+                if (d > 1e-4f) {
+                    float push = (min_d - d) * 0.5f;
+                    guards[i].ai.base.x -= (dx / d) * push;
+                    guards[i].ai.base.z -= (dz / d) * push;
+                    guards[j].ai.base.x += (dx / d) * push;
+                    guards[j].ai.base.z += (dz / d) * push;
+                }
+            }
         }
     }
 }
@@ -931,14 +1022,14 @@ static void draw_horizon_mountains(void) {
         float h  = back_peaks[i][3];
         float hw = w * 0.5f;
 
-        push_vertex(cx, h, cz, 0.17f, 0.25f, 0.30f);
-        push_vertex(cx - hw, -12.0f, cz + 14.0f, 0.11f, 0.17f, 0.22f);
-        push_vertex(cx + hw, -12.0f, cz + 14.0f, 0.13f, 0.20f, 0.25f);
+        push_vertex(cx, h, cz, 0.17f, 0.25f, 0.30f, 0.5f, 1.0f);
+        push_vertex(cx - hw, -12.0f, cz + 14.0f, 0.11f, 0.17f, 0.22f, 0.0f, 0.0f);
+        push_vertex(cx + hw, -12.0f, cz + 14.0f, 0.13f, 0.20f, 0.25f, 1.0f, 0.0f);
 
         if (h > 50.0f) {
-            push_vertex(cx, h, cz, 0.34f, 0.43f, 0.48f);
-            push_vertex(cx - hw * 0.26f, h * 0.68f, cz + 3.0f, 0.18f, 0.26f, 0.31f);
-            push_vertex(cx + hw * 0.26f, h * 0.68f, cz + 3.0f, 0.20f, 0.28f, 0.33f);
+            push_vertex(cx, h, cz, 0.34f, 0.43f, 0.48f, 0.5f, 1.0f);
+            push_vertex(cx - hw * 0.26f, h * 0.68f, cz + 3.0f, 0.18f, 0.26f, 0.31f, 0.0f, 0.0f);
+            push_vertex(cx + hw * 0.26f, h * 0.68f, cz + 3.0f, 0.20f, 0.28f, 0.33f, 1.0f, 0.0f);
         }
 
         if (vert_count > MAX_VERTS - 128) mesh_flush();
@@ -948,13 +1039,13 @@ static void draw_horizon_mountains(void) {
         float sz = s * 68.0f - 45.0f;
         float sh = 24.0f + (float)((s + 2) % 3) * 9.0f;
 
-        push_vertex(-155.0f, sh, sz, 0.14f, 0.21f, 0.26f);
-        push_vertex(-155.0f, -12.0f, sz - 42.0f, 0.09f, 0.15f, 0.19f);
-        push_vertex(-155.0f, -12.0f, sz + 42.0f, 0.10f, 0.16f, 0.21f);
+        push_vertex(-155.0f, sh, sz, 0.14f, 0.21f, 0.26f, 0.5f, 1.0f);
+        push_vertex(-155.0f, -12.0f, sz - 42.0f, 0.09f, 0.15f, 0.19f, 0.0f, 0.0f);
+        push_vertex(-155.0f, -12.0f, sz + 42.0f, 0.10f, 0.16f, 0.21f, 1.0f, 0.0f);
 
-        push_vertex( 155.0f, sh, sz, 0.14f, 0.21f, 0.26f);
-        push_vertex( 155.0f, -12.0f, sz + 42.0f, 0.10f, 0.16f, 0.21f);
-        push_vertex( 155.0f, -12.0f, sz - 42.0f, 0.09f, 0.15f, 0.19f);
+        push_vertex( 155.0f, sh, sz, 0.14f, 0.21f, 0.26f, 0.5f, 1.0f);
+        push_vertex( 155.0f, -12.0f, sz + 42.0f, 0.10f, 0.16f, 0.21f, 1.0f, 0.0f);
+        push_vertex( 155.0f, -12.0f, sz - 42.0f, 0.09f, 0.15f, 0.19f, 0.0f, 0.0f);
     }
 
     mesh_flush();
@@ -1071,7 +1162,12 @@ static void draw_guards(void) {
             push_box_yaw(bwx, base_y + rot_y - 0.42f, bwz, 0.27f, 0.20f, 0.36f, yaw, 0.08f, 0.09f, 0.11f);
         }
 
-        /* Overkrop + taktisk vest */
+        /* Hofter / bælte */
+        float hip_y = 0.98f * cf;
+        float hip_z = 0.98f * sf;
+        push_box_yaw(gx + hip_z * s, base_y + hip_y, gz + hip_z * c, 0.72f, 0.16f, 0.42f, yaw, 0.10f, 0.11f, 0.12f);
+
+        /* Overkrop og vest */
         float torso_y = 1.48f;
         float torso_z = 0.0f;
         float ty = torso_y * cf - torso_z * sf;
@@ -1081,7 +1177,14 @@ static void draw_guards(void) {
         push_box_yaw(tx, base_y + ty, tzz, 0.76f, 0.94f, 0.44f, yaw, vest_r, vest_g, vest_b);
         push_box_yaw(tx, base_y + ty + 0.04f, tzz + 0.04f * cf, 0.82f, 0.52f, 0.48f, yaw, 0.15f, 0.17f, 0.20f);
 
-        /* Arme + riffel + løb */
+        /* Skulderpuder + riffelarm */
+        for (int side = -1; side <= 1; side += 2) {
+            float sx = side * 0.44f;
+            float sy = 1.84f * cf;
+            float sz = 1.84f * sf;
+            push_box_yaw(gx + sx * c + sz * s, base_y + sy, gz - sx * s + sz * c, 0.20f, 0.22f, 0.32f, yaw, vest_r * 0.9f, vest_g * 0.9f, vest_b * 0.9f);
+        }
+
         float arm_y = 1.54f;
         float arm_z = 0.30f;
         float ay = arm_y * cf - arm_z * sf;
@@ -1097,7 +1200,11 @@ static void draw_guards(void) {
         float mzz = gz - 0.28f * s + mz_z * c;
         push_box_yaw(mx, base_y + mz_y, mzz, 0.09f, 0.09f, 0.36f, yaw, 0.55f, 0.58f, 0.62f);
 
-        /* Hoved, hjelm og visor */
+        /* Hals + hoved */
+        float neck_y = 1.98f * cf;
+        float neck_z = 1.98f * sf;
+        push_box_yaw(gx + neck_z * s, base_y + neck_y, gz + neck_z * c, 0.22f, 0.14f, 0.22f, yaw, 0.72f, 0.56f, 0.45f);
+
         float head_y = 2.24f;
         float head_z = 0.0f;
         float hy = head_y * cf - head_z * sf;
@@ -1123,7 +1230,6 @@ static void draw_guards(void) {
             push_box_yaw(vis_x, base_y + hy + 0.04f, vis_z, 0.36f, 0.12f, 0.08f, yaw, vis_r, vis_g, vis_b);
         }
 
-        /* Mundingsglimt og tracer */
         if (gd->has_tracer && st != AI_DEAD) {
             push_box_yaw(mx + 0.18f * s, base_y + mz_y, mzz + 0.18f * c,
                          0.26f, 0.26f, 0.22f, yaw, 1.0f, 0.88f, 0.35f);
@@ -1145,10 +1251,10 @@ static void draw_guards(void) {
             }
         }
 
-        if (vert_count > MAX_VERTS - 768) mesh_flush();
+        if (vert_count > MAX_VERTS - 768) mesh_flush_textured(true);
     }
 
-    mesh_flush();
+    mesh_flush_textured(true);
 }
 
 static void draw_console_node(void) {
@@ -1288,7 +1394,6 @@ static void fire_weapon(void) {
         audio_play_hit(false);
     }
 
-    /* Alle levende vagter kan høre skuddet og gå i INVESTIGATE som i testen */
     for (int i = 0; i < NUM_GUARDS; i++) {
         if (i == best_guard) continue;
         Guard *other = &guards[i];
@@ -1316,13 +1421,13 @@ static void update_console_auto(void) {
 }
 
 static void push_rect_2d(float x0, float y0, float x1, float y1, float r, float g, float b) {
-    push_vertex(x0, y0, 0.0f, r, g, b);
-    push_vertex(x1, y0, 0.0f, r, g, b);
-    push_vertex(x1, y1, 0.0f, r, g, b);
+    push_vertex(x0, y0, 0.0f, r, g, b, 0.0f, 0.0f);
+    push_vertex(x1, y0, 0.0f, r, g, b, 1.0f, 0.0f);
+    push_vertex(x1, y1, 0.0f, r, g, b, 1.0f, 1.0f);
 
-    push_vertex(x0, y0, 0.0f, r, g, b);
-    push_vertex(x1, y1, 0.0f, r, g, b);
-    push_vertex(x0, y1, 0.0f, r, g, b);
+    push_vertex(x0, y0, 0.0f, r, g, b, 0.0f, 0.0f);
+    push_vertex(x1, y1, 0.0f, r, g, b, 1.0f, 1.0f);
+    push_vertex(x0, y1, 0.0f, r, g, b, 0.0f, 1.0f);
 }
 
 static void push_glyph_strip(float x, float y, float z, float scale, char ch,
@@ -1490,6 +1595,7 @@ int main(int argc, char *argv[]) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     setup_dam_atmosphere();
+    init_procedural_textures();
 
     init_dam_level();
     audio_init();
