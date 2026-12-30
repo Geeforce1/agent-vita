@@ -1325,6 +1325,49 @@ int main(int argc, char *argv[]) {
             if (player.recoil < 0.0f) player.recoil = 0.0f;
         }
 
+                if (menu_state.screen != MENU_SCREEN_PLAYING) {
+            world_time += dt;
+            update_gates(dt);
+            menu_update(&menu_state, &pad, &prev_pad, dt, &menu_callbacks);
+
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+            glMatrixMode(GL_PROJECTION);
+            glLoadIdentity();
+            float aspect = (float)SCREEN_W / (float)SCREEN_H;
+            float fov_rad = DEG2RAD(62.0f);
+            float top = tanf(fov_rad * 0.5f) * 0.12f;
+            float right = top * aspect;
+            glFrustum(-right, right, -top, top, 0.12f, 380.0f);
+
+            float cam_angle = world_time * 0.16f;
+            float cam_x = 4.0f + sinf(cam_angle) * 18.0f;
+            float cam_y = 13.5f + sinf(world_time * 0.45f) * 1.4f;
+            float cam_z = 38.0f + cosf(cam_angle) * 34.0f;
+            float look_yaw = atan2f(-sinf(cam_angle) * 0.5f, -cosf(cam_angle) * 0.5f) * 57.29578f;
+
+            glMatrixMode(GL_MODELVIEW);
+            glLoadIdentity();
+            glRotatef(14.0f, 1.0f, 0.0f, 0.0f);
+            glRotatef(-look_yaw, 0.0f, 1.0f, 0.0f);
+            glTranslatef(-cam_x, -cam_y, -cam_z);
+
+            draw_harbor_world();
+            draw_guards();
+
+            glMatrixMode(GL_PROJECTION);
+            glLoadIdentity();
+            glOrtho(0, SCREEN_W, SCREEN_H, 0, -1, 1);
+            glMatrixMode(GL_MODELVIEW);
+            glLoadIdentity();
+            glDisable(GL_DEPTH_TEST);
+            menu_draw_overlay(&menu_state, SCREEN_W, SCREEN_H, NUM_GUARDS, world_time, &menu_callbacks);
+            glEnable(GL_DEPTH_TEST);
+
+            vglSwapBuffers(GL_FALSE);
+            prev_pad = pad;
+            continue;
+        }
         if ((pad.buttons & SCE_CTRL_START) && !(prev_pad.buttons & SCE_CTRL_START)) {
             init_harbor_level();
             fire_cooldown = 0.0f;
