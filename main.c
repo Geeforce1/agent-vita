@@ -1114,7 +1114,9 @@ static void fire_weapon(void) {
     for (int i = 0; i < NUM_GUARDS; i++) {
         Guard *gd = &guards[i];
         if (gd->ai.base.state != AI_DEAD) {
-            guard_ai_hear_shot(&gd->ai.base, player.x, player.z, gd->ai.profile.hearing_radius);
+            float hear_radius = gd->ai.profile.hearing_radius;
+            if (hear_radius <= 0.0f) hear_radius = 34.0f;
+            guard_ai_hear_shot(&gd->ai.base, player.x, player.z, hear_radius);
         }
     }
 
