@@ -81,8 +81,8 @@ Guard3DProfile guard_3d_profile_classic(void) {
     p.max_hp = 100;
     p.cover_hit_threshold = 2;
     p.peek_lateral_offset = 1.1f;
-    p.fire_interval_alert = 0.70f;
-    p.fire_interval_peek = 0.55f;
+    p.fire_interval_alert = 0.65f;
+    p.fire_interval_peek = 0.50f;
     p.damage_alert = 6.0f;
     p.damage_peek = 8.0f;
     return p;
@@ -98,23 +98,17 @@ void guard_ai_3d_init(
     memset(g, 0, sizeof(*g));
     g->profile = profile;
 
-    g->base.x = x;
-    g->base.z = z;
+    guard_ai_reset(&g->base, x, z, patrol_start_x, patrol_end_x, patrol_z);
+    g->base.max_hp = profile.max_hp;
+    g->base.hp = profile.max_hp;
     g->base.speed = profile.move_speed;
     g->base.patrol_dir = 1;
-    g->base.hp = profile.max_hp;
-    g->base.alive = 1;
 
     g->y = y;
     g->yaw = 0.0f;
     g->pitch = 0.0f;
     g->eye_height = profile.eye_height_stand;
     g->crouching = false;
-
-    /* Gem patrulje-grænser i eksisterende felter hvis de findes i guard_ai.h */
-    (void)patrol_start_x;
-    (void)patrol_end_x;
-    (void)patrol_z;
 }
 
 void guard_ai_3d_apply_hit(
@@ -127,20 +121,19 @@ void guard_ai_3d_apply_hit(
     if (!g || g->base.state == AI_DEAD) return;
 
     int dmg = headshot ? (base_damage * 2) : base_damage;
-    g->base.hp -= dmg;
-    g->base.alert_timer = fmaxf(g->base.alert_timer, 8.0f);
-    g->base.last_known_x = src_x;
-    g->base.last_known_z = src_z;
-    g->base.hits_taken++;
+    guard_ai_take_damage(&g->base, dmg, src_x, src_z);
 
-    if (g->base.hp <= 0) {
+    if (g->base.state == AI_DEAD || g->base.hp <= 0) {
         g->base.hp = 0;
-        g->base.alive = 0;
         g->base.state = AI_DEAD;
         return;
     }
 
-    if (g->base.hits_taken >= g->profile.cover_hit_threshold) {
+    g->base.alert_timer = fmaxf(g->base.alert_timer, 8.0f);
+    g->base.target_x = src_x;
+    g->base.target_z = src_z;
+
+    if (g->base.hits >= g->profile.cover_hit_threshold) {
         g->base.state = AI_COVER;
         g->crouching = true;
         g->eye_height = g->profile.eye_height_crouch;
@@ -229,8 +222,8 @@ void guard_ai_3d_update(
     bool can_see = guard_ai_3d_can_see(g, target, boxes, box_count);
 
     if (can_see && target && target->alive) {
-        g->base.last_known_x = target->x;
-        g->base.last_known_z = target->z;
+        g->base.target_x = target->x;
+        g->base.target_z = target->z;
         g->base.alert_timer = 7.0f;
         if (g->base.state != AI_COVER) {
             g->base.state = AI_ALERT;
@@ -244,8 +237,8 @@ void guard_ai_3d_update(
     float speed = (g->base.speed > 0.1f) ? g->base.speed : g->profile.move_speed;
 
     if (g->base.state == AI_ALERT || g->base.state == AI_COVER) {
-        float tx = can_see ? target->x : g->base.last_known_x;
-        float tz = can_see ? target->z : g->base.last_known_z;
+        float tx = can_see ? target->x : g->base.target_x;
+        float tz = can_see ? target->z : g->base.target_z;
         float ty = (can_see && target->alive)
             ? (target->y + (target->eye_height > 0.1f ? target->eye_height * 0.75f : 1.2f))
             : (g->y + g->eye_height);
@@ -293,13 +286,17 @@ void guard_ai_3d_update(
             if (aim_end_z) *aim_end_z = tz;
         }
     } else {
-        /* Patrulje frem og tilbage langs X omkring startposition */
         if (g->base.patrol_dir == 0) g->base.patrol_dir = 1;
-        float min_x = g->base.start_x - 6.0f;
-        float max_x = g->base.start_x + 6.0f;
-        if (fabsf(g->base.patrol_min_x) > 0.01f || fabsf(g->base.patrol_max_x) > 0.01f) {
-            min_x = g->base.patrol_min_x;
-            max_x = g->base.patrol_max_x;
+        float min_x = g->base.patrol_start_x;
+        float max_x = g->base.patrol_end_x;
+        if (min_x > max_x) {
+            float tmp = min_x;
+            min_x = max_x;
+            max_x = tmp;
+        }
+        if (max_x - min_x < 1.0f) {
+            min_x = g->base.x - 6.0f;
+            max_x = g->base.x + 6.0f;
         }
 
         g->base.x += g->base.patrol_dir * speed * 0.45f * dt;
