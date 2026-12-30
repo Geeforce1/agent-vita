@@ -1305,6 +1305,7 @@ int main(int argc, char *argv[]) {
 
     init_harbor_level();
     audio_init();
+    menu_init(&menu_state);
 
     SceCtrlData pad, prev_pad;
     memset(&prev_pad, 0, sizeof(prev_pad));
