@@ -706,6 +706,18 @@ static void update_gates(float dt) {
     }
 }
 
+static void guard_fire_fx(Guard *gd, float aim_x, float aim_y, float aim_z, float dmg_out) {
+    gd->last_aim_end[0] = aim_x;
+    gd->last_aim_end[1] = aim_y;
+    gd->last_aim_end[2] = aim_z;
+    gd->has_tracer = true;
+    gd->tracer_timer = 0.16f;
+
+    if (dmg_out > 0.0f && player.health > 0.0f) {
+        player.health = fmaxf(0.0f, player.health - dmg_out);
+    }
+}
+
 static void update_guards(float dt) {
     world_time += dt;
     rebuild_guard_boxes();
@@ -767,13 +779,7 @@ static void update_guards(float dt) {
         }
 
         if (fired) {
-            gd->last_aim_end[0] = aim_x;
-            gd->last_aim_end[1] = aim_y;
-            gd->last_aim_end[2] = aim_z;
-            gd->has_tracer = true;
-            gd->tracer_timer = 0.16f;
-
-            player.health = fmaxf(0.0f, player.health - dmg_out);
+            guard_fire_fx(gd, aim_x, aim_y, aim_z, dmg_out);
         }
     }
 
@@ -998,10 +1004,19 @@ static void draw_guards(void) {
         float base_y = ai->y + crouch_drop;
 
         float flash = (gd->hit_flash > 0.0f) ? 1.0f : 0.0f;
-        float vest_r = flash ? 1.0f : ((st == AI_ALERT) ? 0.52f : ((st == AI_COVER) ? 0.58f : 0.20f));
-        float vest_g = flash ? 0.92f : ((st == AI_ALERT) ? 0.18f : ((st == AI_COVER) ? 0.44f : 0.26f));
-        float vest_b = flash ? 0.55f : ((st == AI_ALERT) ? 0.16f : ((st == AI_COVER) ? 0.15f : 0.24f));
 
+        /* Samlet base-farve pr. vagt så alle har ensartet identitet + state-signal */
+        float base_r = 0.24f, base_g = 0.31f, base_b = 0.37f;
+        switch (i % 3) {
+            case 0: base_r = 0.24f; base_g = 0.31f; base_b = 0.37f; break;
+            case 1: base_r = 0.34f; base_g = 0.28f; base_b = 0.23f; break;
+            case 2: base_r = 0.25f; base_g = 0.34f; base_b = 0.28f; break;
+        }
+        if (st == AI_ALERT) { base_r = 0.56f; base_g = 0.24f; base_b = 0.18f; }
+        else if (st == AI_COVER) { base_r = 0.60f; base_g = 0.46f; base_b = 0.16f; }
+        if (flash) { base_r = 1.0f; base_g = 0.92f; base_b = 0.55f; }
+
+        /* Ben */
         for (int side = -1; side <= 1; side += 2) {
             float lx = side * 0.23f;
             float lz = (side < 0) ? swing : -swing;
@@ -1010,16 +1025,39 @@ static void draw_guards(void) {
             float rot_z = ly * sf + lz * cf;
             float wx = gx + lx * c + rot_z * s;
             float wz = gz - lx * s + rot_z * c;
-            push_box_yaw(wx, base_y + rot_y, wz, 0.25f, 1.00f, 0.27f, yaw, 0.12f, 0.14f, 0.17f);
+            push_box_yaw(wx, base_y + rot_y, wz, 0.25f, 1.00f, 0.27f, yaw,
+                         base_r * 0.55f, base_g * 0.55f, base_b * 0.55f);
         }
 
+        /* Torso */
         float torso_y = 1.48f * cf;
         float torso_z = 1.48f * sf;
-        push_box_yaw(gx + torso_z * s, base_y + torso_y, gz + torso_z * c, 0.76f, 0.94f, 0.44f, yaw, vest_r, vest_g, vest_b);
+        push_box_yaw(gx + torso_z * s, base_y + torso_y, gz + torso_z * c,
+                     0.76f, 0.94f, 0.44f, yaw, base_r, base_g, base_b);
 
+        /* Taktisk vest (bredere mørk plate over brystet) */
+        float vest_y = 1.50f * cf;
+        float vest_z = (1.48f * sf) + (0.04f * cf);
+        push_box_yaw(gx + vest_z * s, base_y + vest_y, gz + vest_z * c,
+                     0.84f, 0.72f, 0.50f, yaw, 0.11f, 0.13f, 0.16f);
+
+        /* Hoved */
         float head_y = 2.24f * cf;
         float head_z = 2.24f * sf;
-        push_box_yaw(gx + head_z * s, base_y + head_y, gz + head_z * c, 0.44f, 0.46f, 0.44f, yaw, 0.86f, 0.69f, 0.56f);
+        push_box_yaw(gx + head_z * s, base_y + head_y, gz + head_z * c,
+                     0.42f, 0.42f, 0.42f, yaw, 0.86f, 0.69f, 0.56f);
+
+        /* Hjelm */
+        float helm_y = (2.24f + 0.16f) * cf;
+        float helm_z = (2.24f * sf) - (0.16f * sf);
+        push_box_yaw(gx + helm_z * s, base_y + helm_y, gz + helm_z * c,
+                     0.52f, 0.28f, 0.52f, yaw, base_r * 0.82f, base_g * 0.82f, base_b * 0.82f);
+
+        /* Visir (foran ansigtet) */
+        float vis_y = (2.24f + 0.03f) * cf;
+        float vis_z = (2.24f * sf) + (0.24f * cf);
+        push_box_yaw(gx + vis_z * s, base_y + vis_y, gz + vis_z * c,
+                     0.46f, 0.15f, 0.08f, yaw, 0.12f, 0.76f, 0.96f);
 
         if (gd->has_tracer && st != AI_DEAD) {
             float ox = gx + 0.35f * s;
