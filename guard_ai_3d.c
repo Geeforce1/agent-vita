@@ -253,7 +253,7 @@ void guard_ai_3d_update(
         g->base.target_x = target->x;
         g->base.target_z = target->z;
         g->base.alert_timer = 14.0f;
-        if (g->base.state == AI_PATROL || g->base.state == AI_IDLE || g->base.state == AI_INVESTIGATE) {
+        if (g->base.state == AI_PATROL || g->base.state == AI_INVESTIGATE) {
             g->base.state = AI_ALERT;
         }
     } else if (g->base.alert_timer > 0.0f && g->base.state == AI_PATROL) {
