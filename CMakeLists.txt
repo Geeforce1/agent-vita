@@ -17,10 +17,17 @@ set(VITA_VERSION  "01.00")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -Wall -Wno-unused-function -Wno-misleading-indentation")
 
+include_directories(
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/menu
+)
+
 add_executable(agent_vita
     main.c
     guard_ai.c
     guard_ai_3d.c
+    menu/menu.c
+
 )
 target_link_libraries(${PROJECT_NAME}
   -Wl,--start-group
