@@ -24,6 +24,12 @@ static float move_toward_angle(float cur, float target, float max_step) {
     return wrap_angle(cur + (diff > 0.0f ? max_step : -max_step));
 }
 
+static float deterministic_spread(float time_sec, float seed_x, float salt) {
+    float v = sinf(time_sec * 17.3f + seed_x * 3.7f + salt * 11.1f) * 43758.5453f;
+    float frac = v - floorf(v);
+    return (frac * 2.0f - 1.0f);
+}
+
 static void step_toward(float *x, float *z, float tx, float tz, float step) {
     float dx = tx - *x;
     float dz = tz - *z;
@@ -135,24 +141,24 @@ static void pick_cover_point(
 Guard3DProfile guard_3d_profile_classic(void) {
     Guard3DProfile p;
     memset(&p, 0, sizeof(p));
-    p.fov_half_yaw_rad = 1.45f;
-    p.fov_half_pitch_rad = 0.85f;
-    p.view_range = 105.0f;
-    p.sense_radius = 24.0f;
-    p.hearing_radius = 75.0f;
+    p.fov_half_yaw_rad = 1.05f;
+    p.fov_half_pitch_rad = 0.65f;
+    p.view_range = 58.0f;
+    p.sense_radius = 11.0f;
+    p.hearing_radius = 34.0f;
 
-    p.move_speed = 3.4f;
-    p.turn_rate_rad = 6.5f;
+    p.move_speed = 3.1f;
+    p.turn_rate_rad = 4.5f;
     p.eye_height_stand = 1.85f;
     p.eye_height_crouch = 1.20f;
 
     p.max_hp = 100;
     p.cover_hit_threshold = 1;
     p.peek_lateral_offset = 1.4f;
-    p.fire_interval_alert = 0.55f;
-    p.fire_interval_peek = 0.45f;
-    p.damage_alert = 7.0f;
-    p.damage_peek = 9.0f;
+    p.fire_interval_alert = 1.05f;
+    p.fire_interval_peek = 0.85f;
+    p.damage_alert = 3.0f;
+    p.damage_peek = 4.0f;
     return p;
 }
 
@@ -197,7 +203,7 @@ void guard_ai_3d_apply_hit(
         return;
     }
 
-    g->base.alert_timer = fmaxf(g->base.alert_timer, 12.0f);
+    g->base.alert_timer = fmaxf(g->base.alert_timer, 10.0f);
     g->base.target_x = src_x;
     g->base.target_z = src_z;
 
@@ -297,7 +303,7 @@ void guard_ai_3d_update(
     if (can_see && target && target->alive) {
         g->base.target_x = target->x;
         g->base.target_z = target->z;
-        g->base.alert_timer = 10.0f;
+        g->base.alert_timer = 8.0f;
         if (g->base.state != AI_COVER) {
             g->base.state = AI_ALERT;
         }
@@ -324,7 +330,7 @@ void guard_ai_3d_update(
         g->base.cover_timer -= dt;
         if (g->base.cover_timer <= 0.0f) {
             g->base.is_peeking = !g->base.is_peeking;
-            g->base.cover_timer = g->base.is_peeking ? 1.8f : 2.2f;
+            g->base.cover_timer = g->base.is_peeking ? 1.6f : 2.4f;
             if (!g->base.is_peeking && target && target->alive) {
                 pick_cover_point(g, target, boxes, box_count, &g->base.cover_x, &g->base.cover_z);
             }
@@ -334,7 +340,7 @@ void guard_ai_3d_update(
         g->eye_height = g->crouching ? g->profile.eye_height_crouch : g->profile.eye_height_stand;
 
         if (!g->base.is_peeking) {
-            step_toward(&g->base.x, &g->base.z, g->base.cover_x, g->base.cover_z, speed * 1.25f * dt);
+            step_toward(&g->base.x, &g->base.z, g->base.cover_x, g->base.cover_z, speed * 1.20f * dt);
         } else {
             float strafe = sinf(time_sec * 3.0f + gx) * g->profile.peek_lateral_offset;
             float dx_p = (target ? target->x : g->base.target_x) - g->base.x;
@@ -359,12 +365,25 @@ void guard_ai_3d_update(
         g->pitch = clampf(atan2f(ty - (g->y + g->eye_height), dist > 0.001f ? dist : 0.001f), -0.8f, 0.8f);
 
         if (can_see && g->base.fire_cooldown <= 0.0f) {
-            g->base.fire_cooldown = (g->profile.fire_interval_peek > 0.2f) ? g->profile.fire_interval_peek : 0.45f;
+            g->base.fire_cooldown = (g->profile.fire_interval_peek > 0.2f) ? g->profile.fire_interval_peek : 0.85f;
             if (fired) *fired = true;
-            if (damage_out) *damage_out = g->profile.damage_peek * (g->base.is_peeking ? 1.0f : 0.65f);
-            if (aim_end_x) *aim_end_x = tx;
-            if (aim_end_y) *aim_end_y = ty;
-            if (aim_end_z) *aim_end_z = tz;
+
+            float spread_r = 1.6f + dist * 0.09f;
+            float end_x = tx + deterministic_spread(time_sec, gx, 1.0f) * spread_r;
+            float end_y = ty + deterministic_spread(time_sec, gz, 2.0f) * (spread_r * 0.45f);
+            float end_z = tz + deterministic_spread(time_sec, gx + gz, 3.0f) * spread_r;
+
+            float hit_r = 1.35f + dist * 0.03f;
+            float miss_d = hypotf(end_x - tx, end_z - tz);
+            float acc_scale = clampf(1.0f - (miss_d / (hit_r * 2.2f)), 0.0f, 1.0f);
+            float falloff = clampf(1.0f - (dist / (g->profile.view_range * 1.15f)), 0.25f, 1.0f);
+
+            if (damage_out) {
+                *damage_out = g->profile.damage_peek * (g->base.is_peeking ? 1.0f : 0.60f) * falloff * acc_scale;
+            }
+            if (aim_end_x) *aim_end_x = end_x;
+            if (aim_end_y) *aim_end_y = end_y;
+            if (aim_end_z) *aim_end_z = end_z;
         }
     } else if (g->base.state == AI_ALERT) {
         float tx = can_see ? target->x : g->base.target_x;
@@ -387,13 +406,25 @@ void guard_ai_3d_update(
         }
 
         if (can_see && g->base.fire_cooldown <= 0.0f) {
-            g->base.fire_cooldown = (g->profile.fire_interval_alert > 0.2f) ? g->profile.fire_interval_alert : 0.55f;
+            g->base.fire_cooldown = (g->profile.fire_interval_alert > 0.2f) ? g->profile.fire_interval_alert : 1.05f;
             if (fired) *fired = true;
-            float falloff = clampf(1.0f - (dist / (g->profile.view_range * 1.2f)), 0.4f, 1.0f);
-            if (damage_out) *damage_out = g->profile.damage_alert * falloff;
-            if (aim_end_x) *aim_end_x = tx;
-            if (aim_end_y) *aim_end_y = ty;
-            if (aim_end_z) *aim_end_z = tz;
+
+            float spread_r = 2.2f + dist * 0.12f;
+            float end_x = tx + deterministic_spread(time_sec, gx, 4.0f) * spread_r;
+            float end_y = ty + deterministic_spread(time_sec, gz, 5.0f) * (spread_r * 0.5f);
+            float end_z = tz + deterministic_spread(time_sec, gx - gz, 6.0f) * spread_r;
+
+            float hit_r = 1.25f + dist * 0.025f;
+            float miss_d = hypotf(end_x - tx, end_z - tz);
+            float acc_scale = clampf(1.0f - (miss_d / (hit_r * 2.4f)), 0.0f, 1.0f);
+            float falloff = clampf(1.0f - (dist / (g->profile.view_range * 1.15f)), 0.25f, 1.0f);
+
+            if (damage_out) {
+                *damage_out = g->profile.damage_alert * falloff * acc_scale;
+            }
+            if (aim_end_x) *aim_end_x = end_x;
+            if (aim_end_y) *aim_end_y = end_y;
+            if (aim_end_z) *aim_end_z = end_z;
         }
     } else if (g->base.state == AI_INVESTIGATE) {
         float dx = g->base.target_x - gx;
@@ -401,7 +432,7 @@ void guard_ai_3d_update(
         float dist = hypotf(dx, dz);
         g->yaw = move_toward_angle(g->yaw, atan2f(dx, dz), g->profile.turn_rate_rad * dt);
         if (dist > 3.0f) {
-            step_toward(&g->base.x, &g->base.z, g->base.target_x, g->base.target_z, speed * 0.9f * dt);
+            step_toward(&g->base.x, &g->base.z, g->base.target_x, g->base.target_z, speed * 0.85f * dt);
         }
     } else {
         if (g->base.patrol_dir == 0) g->base.patrol_dir = 1;
