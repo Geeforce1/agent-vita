@@ -12,6 +12,30 @@
 #include "guard_ai.h"
 #include "guard_ai_3d.h"
 
+#include "menu.h"
+
+static MenuState menu_state;
+static float current_fov = 68.0f;
+static float fire_cooldown = 0.0f;
+
+static void menu_cb_play_ui(float freq, float env) {
+    audio_play_ui(freq, env);
+}
+
+static void menu_cb_on_deploy(void) {
+    init_harbor_level();
+    fire_cooldown = 0.0f;
+    current_fov = 68.0f;
+}
+
+static MenuCallbacks menu_callbacks = {
+    .push_rect_2d = push_rect_2d,
+    .mesh_reset = mesh_reset,
+    .mesh_flush = mesh_flush,
+    .play_ui_sound = menu_cb_play_ui,
+    .on_deploy = menu_cb_on_deploy,
+};
+
 __attribute__((weak)) int sceShaccCgExtEnableExtensions(void) {
     return 0;
 }
