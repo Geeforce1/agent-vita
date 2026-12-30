@@ -87,6 +87,7 @@ typedef struct {
     bool grounded;
     bool crouching;
     bool zoomed;
+    bool dead;
     int score;
     int hits;
     int shots;
@@ -713,8 +714,11 @@ static void guard_fire_fx(Guard *gd, float aim_x, float aim_y, float aim_z, floa
     gd->has_tracer = true;
     gd->tracer_timer = 0.16f;
 
-    if (dmg_out > 0.0f && player.health > 0.0f) {
+    if (dmg_out > 0.0f && !player.dead) {
         player.health = fmaxf(0.0f, player.health - dmg_out);
+        if (player.health <= 0.0f) {
+            player.dead = true;
+        }
     }
 }
 
@@ -728,7 +732,7 @@ static void update_guards(float dt) {
     target.z = player.z;
     target.eye_height = player.eye_height;
     target.crouching = player.crouching;
-    target.alive = (player.health > 0.0f);
+    target.alive = (player.health > 0.0f && !player.dead);
 
     for (int i = 0; i < NUM_GUARDS; i++) {
         Guard *gd = &guards[i];
@@ -815,6 +819,7 @@ static void init_harbor_level(void) {
     player.max_health = 100.0f;
     player.health = 100.0f;
     player.grounded = true;
+    player.dead = false;
 
     gates[0].name = "WAREHOUSE_1_GATE";
     gates[0].base_x = 7.5f;
@@ -886,16 +891,16 @@ static void init_harbor_level(void) {
     memcpy(platforms, plat_defs, sizeof(plat_defs));
 
     struct { float x, z, min_x, max_x, speed; } guard_defs[NUM_GUARDS] = {
-        {  -2.0f,   86.0f,  -8.0f,  4.0f, 2.8f},
-        {  -6.0f,   60.0f, -12.0f,  0.0f, 2.8f},
-        {   2.0f,   46.0f,  -4.0f,  8.0f, 2.8f},
-        {  -3.0f,   12.0f,  -9.0f,  3.0f, 2.8f},
-        {  22.2f,   -7.9f,  16.2f, 28.2f, 2.8f},
-        {  20.4f,  -19.6f,  14.4f, 26.4f, 2.8f},
-        {  -5.5f,  -48.0f, -11.5f,  0.5f, 2.8f},
-        {  14.0f,  -64.0f,   8.0f, 20.0f, 2.8f},
-        {  22.0f,  -76.0f,  16.0f, 28.0f, 2.8f},
-        {  24.3f, -120.0f,  18.3f, 29.0f, 2.8f},
+        {  -2.0f,   86.0f,  -8.0f,  4.0f, 3.2f},
+        {  -6.0f,   60.0f, -12.0f,  0.0f, 3.2f},
+        {   2.0f,   46.0f,  -4.0f,  8.0f, 3.2f},
+        {  -3.0f,   12.0f,  -9.0f,  3.0f, 3.2f},
+        {  22.2f,   -7.9f,  16.2f, 28.2f, 3.2f},
+        {  20.4f,  -19.6f,  14.4f, 26.4f, 3.2f},
+        {  -5.5f,  -48.0f, -11.5f,  0.5f, 3.2f},
+        {  14.0f,  -64.0f,   8.0f, 20.0f, 3.2f},
+        {  22.0f,  -76.0f,  16.0f, 28.0f, 3.2f},
+        {  24.3f, -120.0f,  18.3f, 29.0f, 3.2f},
     };
 
     Guard3DProfile profile = guard_3d_profile_classic();
@@ -1005,7 +1010,6 @@ static void draw_guards(void) {
 
         float flash = (gd->hit_flash > 0.0f) ? 1.0f : 0.0f;
 
-        /* Samlet base-farve pr. vagt så alle har ensartet identitet + state-signal */
         float base_r = 0.24f, base_g = 0.31f, base_b = 0.37f;
         switch (i % 3) {
             case 0: base_r = 0.24f; base_g = 0.31f; base_b = 0.37f; break;
@@ -1016,7 +1020,6 @@ static void draw_guards(void) {
         else if (st == AI_COVER) { base_r = 0.60f; base_g = 0.46f; base_b = 0.16f; }
         if (flash) { base_r = 1.0f; base_g = 0.92f; base_b = 0.55f; }
 
-        /* Ben */
         for (int side = -1; side <= 1; side += 2) {
             float lx = side * 0.23f;
             float lz = (side < 0) ? swing : -swing;
@@ -1029,31 +1032,26 @@ static void draw_guards(void) {
                          base_r * 0.55f, base_g * 0.55f, base_b * 0.55f);
         }
 
-        /* Torso */
         float torso_y = 1.48f * cf;
         float torso_z = 1.48f * sf;
         push_box_yaw(gx + torso_z * s, base_y + torso_y, gz + torso_z * c,
                      0.76f, 0.94f, 0.44f, yaw, base_r, base_g, base_b);
 
-        /* Taktisk vest (bredere mørk plate over brystet) */
         float vest_y = 1.50f * cf;
         float vest_z = (1.48f * sf) + (0.04f * cf);
         push_box_yaw(gx + vest_z * s, base_y + vest_y, gz + vest_z * c,
                      0.84f, 0.72f, 0.50f, yaw, 0.11f, 0.13f, 0.16f);
 
-        /* Hoved */
         float head_y = 2.24f * cf;
         float head_z = 2.24f * sf;
         push_box_yaw(gx + head_z * s, base_y + head_y, gz + head_z * c,
                      0.42f, 0.42f, 0.42f, yaw, 0.86f, 0.69f, 0.56f);
 
-        /* Hjelm */
         float helm_y = (2.24f + 0.16f) * cf;
         float helm_z = (2.24f * sf) - (0.16f * sf);
         push_box_yaw(gx + helm_z * s, base_y + helm_y, gz + helm_z * c,
                      0.52f, 0.28f, 0.52f, yaw, base_r * 0.82f, base_g * 0.82f, base_b * 0.82f);
 
-        /* Visir (foran ansigtet) */
         float vis_y = (2.24f + 0.03f) * cf;
         float vis_z = (2.24f * sf) + (0.24f * cf);
         push_box_yaw(gx + vis_z * s, base_y + vis_y, gz + vis_z * c,
@@ -1106,6 +1104,8 @@ static bool ray_hits_sphere(float ox, float oy, float oz,
 }
 
 static void fire_weapon(void) {
+    if (player.dead) return;
+
     player.shots++;
     player.muzzle_flash = 0.08f;
     player.recoil = 1.0f;
@@ -1181,6 +1181,8 @@ static void push_rect_2d(float x0, float y0, float x1, float y1, float r, float 
 }
 
 static void draw_viewmodel(void) {
+    if (player.dead) return;
+
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     float aspect = (float)SCREEN_W / (float)SCREEN_H;
@@ -1222,23 +1224,25 @@ static void draw_hud(void) {
     float cy = SCREEN_H * 0.5f;
     mesh_reset();
 
-    float gap = 6.0f + (player.zoomed ? 0.0f : player.move_spread * 7.0f);
-    float len = gap + 8.0f;
-    push_rect_2d(cx - len, cy - 1.0f, cx - gap, cy + 1.0f, 0.95f, 0.96f, 0.98f);
-    push_rect_2d(cx + gap,  cy - 1.0f, cx + len, cy + 1.0f, 0.95f, 0.96f, 0.98f);
-    push_rect_2d(cx - 1.0f, cy - len, cx + 1.0f, cy - gap, 0.95f, 0.96f, 0.98f);
-    push_rect_2d(cx - 1.0f, cy + gap,  cx + 1.0f, cy + len, 0.95f, 0.96f, 0.98f);
+    if (!player.dead) {
+        float gap = 6.0f + (player.zoomed ? 0.0f : player.move_spread * 7.0f);
+        float len = gap + 8.0f;
+        push_rect_2d(cx - len, cy - 1.0f, cx - gap, cy + 1.0f, 0.95f, 0.96f, 0.98f);
+        push_rect_2d(cx + gap,  cy - 1.0f, cx + len, cy + 1.0f, 0.95f, 0.96f, 0.98f);
+        push_rect_2d(cx - 1.0f, cy - len, cx + 1.0f, cy - gap, 0.95f, 0.96f, 0.98f);
+        push_rect_2d(cx - 1.0f, cy + gap,  cx + 1.0f, cy + len, 0.95f, 0.96f, 0.98f);
 
-    if (player.hitmarker_timer > 0.0f) {
-        push_rect_2d(cx - 12.0f, cy - 12.0f, cx - 5.0f, cy - 5.0f, 1.0f, 0.28f, 0.22f);
-        push_rect_2d(cx + 5.0f, cy - 12.0f, cx + 12.0f, cy - 5.0f, 1.0f, 0.28f, 0.22f);
-        push_rect_2d(cx - 12.0f, cy + 5.0f, cx - 5.0f, cy + 12.0f, 1.0f, 0.28f, 0.22f);
-        push_rect_2d(cx + 5.0f, cy + 5.0f, cx + 12.0f, cy + 12.0f, 1.0f, 0.28f, 0.22f);
+        if (player.hitmarker_timer > 0.0f) {
+            push_rect_2d(cx - 12.0f, cy - 12.0f, cx - 5.0f, cy - 5.0f, 1.0f, 0.28f, 0.22f);
+            push_rect_2d(cx + 5.0f, cy - 12.0f, cx + 12.0f, cy - 5.0f, 1.0f, 0.28f, 0.22f);
+            push_rect_2d(cx - 12.0f, cy + 5.0f, cx - 5.0f, cy + 12.0f, 1.0f, 0.28f, 0.22f);
+            push_rect_2d(cx + 5.0f, cy + 5.0f, cx + 12.0f, cy + 12.0f, 1.0f, 0.28f, 0.22f);
+        }
     }
 
     float hp_frac = player.health / (player.max_health > 0.0f ? player.max_health : 100.0f);
     push_rect_2d(20, 14, 190, 22, 0.08f, 0.11f, 0.14f);
-    push_rect_2d(20, 14, 20 + hp_frac * 170.0f, 22, 0.20f, 0.86f, 0.48f);
+    push_rect_2d(20, 14, 20 + hp_frac * 170.0f, 22, player.dead ? 0.85f : 0.20f, player.dead ? 0.18f : 0.86f, player.dead ? 0.18f : 0.48f);
 
     for (int g = 0; g < 2; g++) {
         float dx = player.x - gates[g].base_x;
@@ -1249,6 +1253,12 @@ static void draw_hud(void) {
         } else if (gates[g].is_open) {
             push_rect_2d(SCREEN_W - 110 + g * 46, 14, SCREEN_W - 70 + g * 46, 22, 0.22f, 0.90f, 0.95f);
         }
+    }
+
+    if (player.dead) {
+        push_rect_2d(0, 0, SCREEN_W, SCREEN_H, 0.35f, 0.04f, 0.04f);
+        push_rect_2d(cx - 160, cy - 30, cx + 160, cy + 30, 0.10f, 0.10f, 0.12f);
+        push_rect_2d(cx - 120, cy - 8,  cx + 120, cy + 8,  0.95f, 0.25f, 0.22f);
     }
 
     mesh_flush();
@@ -1290,80 +1300,93 @@ int main(int argc, char *argv[]) {
 
         if ((pad.buttons & SCE_CTRL_START) && !(prev_pad.buttons & SCE_CTRL_START)) {
             init_harbor_level();
-        }
-        if ((pad.buttons & SCE_CTRL_TRIANGLE) && !(prev_pad.buttons & SCE_CTRL_TRIANGLE)) {
-            player.crouching = !player.crouching;
-            audio_play_crouch(player.crouching);
-        }
-        if ((pad.buttons & SCE_CTRL_CIRCLE) && !(prev_pad.buttons & SCE_CTRL_CIRCLE)) {
-            activate_nearby_gate();
-        }
-        if ((pad.buttons & SCE_CTRL_CROSS) && !(prev_pad.buttons & SCE_CTRL_CROSS) && player.grounded) {
-            player.vel_y = 9.4f;
-            player.grounded = false;
-            player.crouching = false;
-            audio_play_jump();
+            fire_cooldown = 0.0f;
+            current_fov = 68.0f;
         }
 
-        player.zoomed = (pad.buttons & SCE_CTRL_LTRIGGER) != 0;
-        float target_fov = player.zoomed ? 34.0f : 68.0f;
-        current_fov += (target_fov - current_fov) * 0.25f;
-
-        float lx = deadzone(pad.lx);
-        float ly = deadzone(pad.ly);
-        float rx = deadzone(pad.rx);
-        float ry = deadzone(pad.ry);
-
-        float look_scale = player.zoomed ? 0.55f : 1.0f;
-        player.yaw   -= rx * 135.0f * look_scale * dt;
-        player.pitch -= ry * 85.0f * look_scale * dt;
-        if (player.pitch > 55.0f)  player.pitch = 55.0f;
-        if (player.pitch < -55.0f) player.pitch = -55.0f;
-
-        float yaw_r = DEG2RAD(player.yaw);
-        float fwd_x = -sinf(yaw_r);
-        float fwd_z = -cosf(yaw_r);
-        float right_x = cosf(yaw_r);
-        float right_z = -sinf(yaw_r);
-
-        float move_speed = player.crouching ? 9.5f : 17.5f;
-        float move_mag = sqrtf(lx * lx + ly * ly);
-        if (move_mag > 1.0f) move_mag = 1.0f;
-        float target_spread = player.grounded ? move_mag : (move_mag + 0.6f);
-        player.move_spread += (target_spread - player.move_spread) * 0.20f;
-        if (move_mag > 0.05f && player.grounded) {
-            player.bob_phase += dt * (player.crouching ? 7.5f : 11.5f) * move_mag;
-        }
-
-        player.x += (fwd_x * (-ly) + right_x * lx) * move_speed * dt;
-        player.z += (fwd_z * (-ly) + right_z * lx) * move_speed * dt;
-
-        resolve_wall_collisions();
-
-        if (player.x < HARBOR_MIN_X + PLAYER_RADIUS) player.x = HARBOR_MIN_X + PLAYER_RADIUS;
-        if (player.x > HARBOR_MAX_X - PLAYER_RADIUS) player.x = HARBOR_MAX_X - PLAYER_RADIUS;
-        if (player.z < HARBOR_MIN_Z + PLAYER_RADIUS) player.z = HARBOR_MIN_Z + PLAYER_RADIUS;
-        if (player.z > HARBOR_MAX_Z - PLAYER_RADIUS) player.z = HARBOR_MAX_Z - PLAYER_RADIUS;
-
-        float ground_y = get_ground_height_at(player.x, player.z);
-        float target_eye = ground_y + (player.crouching ? 1.05f : 2.0f);
-
-        float pre_land_vel_y = player.vel_y;
-        player.vel_y -= 24.0f * dt;
-        player.y += player.vel_y * dt;
-        if (player.y <= target_eye) {
-            if (!player.grounded && pre_land_vel_y < -4.0f) {
-                audio_play_land(fabsf(pre_land_vel_y) / 14.0f);
+        if (!player.dead) {
+            if ((pad.buttons & SCE_CTRL_TRIANGLE) && !(prev_pad.buttons & SCE_CTRL_TRIANGLE)) {
+                player.crouching = !player.crouching;
+                audio_play_crouch(player.crouching);
             }
-            player.y = target_eye;
-            player.vel_y = 0.0f;
-            player.grounded = true;
-        }
-        player.eye_height = player.y - ground_y;
+            if ((pad.buttons & SCE_CTRL_CIRCLE) && !(prev_pad.buttons & SCE_CTRL_CIRCLE)) {
+                activate_nearby_gate();
+            }
+            if ((pad.buttons & SCE_CTRL_CROSS) && !(prev_pad.buttons & SCE_CTRL_CROSS) && player.grounded) {
+                player.vel_y = 9.4f;
+                player.grounded = false;
+                player.crouching = false;
+                audio_play_jump();
+            }
 
-        if ((pad.buttons & SCE_CTRL_RTRIGGER) && fire_cooldown <= 0.0f) {
-            fire_weapon();
-            fire_cooldown = 0.16f;
+            player.zoomed = (pad.buttons & SCE_CTRL_LTRIGGER) != 0;
+            float target_fov = player.zoomed ? 34.0f : 68.0f;
+            current_fov += (target_fov - current_fov) * 0.25f;
+
+            float lx = deadzone(pad.lx);
+            float ly = deadzone(pad.ly);
+            float rx = deadzone(pad.rx);
+            float ry = deadzone(pad.ry);
+
+            float look_scale = player.zoomed ? 0.55f : 1.0f;
+            player.yaw   -= rx * 135.0f * look_scale * dt;
+            player.pitch -= ry * 85.0f * look_scale * dt;
+            if (player.pitch > 55.0f)  player.pitch = 55.0f;
+            if (player.pitch < -55.0f) player.pitch = -55.0f;
+
+            float yaw_r = DEG2RAD(player.yaw);
+            float fwd_x = -sinf(yaw_r);
+            float fwd_z = -cosf(yaw_r);
+            float right_x = cosf(yaw_r);
+            float right_z = -sinf(yaw_r);
+
+            float move_speed = player.crouching ? 9.5f : 17.5f;
+            float move_mag = sqrtf(lx * lx + ly * ly);
+            if (move_mag > 1.0f) move_mag = 1.0f;
+            float target_spread = player.grounded ? move_mag : (move_mag + 0.6f);
+            player.move_spread += (target_spread - player.move_spread) * 0.20f;
+            if (move_mag > 0.05f && player.grounded) {
+                player.bob_phase += dt * (player.crouching ? 7.5f : 11.5f) * move_mag;
+            }
+
+            player.x += (fwd_x * (-ly) + right_x * lx) * move_speed * dt;
+            player.z += (fwd_z * (-ly) + right_z * lx) * move_speed * dt;
+
+            resolve_wall_collisions();
+
+            if (player.x < HARBOR_MIN_X + PLAYER_RADIUS) player.x = HARBOR_MIN_X + PLAYER_RADIUS;
+            if (player.x > HARBOR_MAX_X - PLAYER_RADIUS) player.x = HARBOR_MAX_X - PLAYER_RADIUS;
+            if (player.z < HARBOR_MIN_Z + PLAYER_RADIUS) player.z = HARBOR_MIN_Z + PLAYER_RADIUS;
+            if (player.z > HARBOR_MAX_Z - PLAYER_RADIUS) player.z = HARBOR_MAX_Z - PLAYER_RADIUS;
+
+            float ground_y = get_ground_height_at(player.x, player.z);
+            float target_eye = ground_y + (player.crouching ? 1.05f : 2.0f);
+
+            float pre_land_vel_y = player.vel_y;
+            player.vel_y -= 24.0f * dt;
+            player.y += player.vel_y * dt;
+            if (player.y <= target_eye) {
+                if (!player.grounded && pre_land_vel_y < -4.0f) {
+                    audio_play_land(fabsf(pre_land_vel_y) / 14.0f);
+                }
+                player.y = target_eye;
+                player.vel_y = 0.0f;
+                player.grounded = true;
+            }
+            player.eye_height = player.y - ground_y;
+
+            if ((pad.buttons & SCE_CTRL_RTRIGGER) && fire_cooldown <= 0.0f) {
+                fire_weapon();
+                fire_cooldown = 0.16f;
+            }
+        } else {
+            player.zoomed = false;
+            current_fov += (68.0f - current_fov) * 0.25f;
+            float ground_y = get_ground_height_at(player.x, player.z);
+            float dead_eye = ground_y + 0.55f;
+            if (player.y > dead_eye) {
+                player.y = fmaxf(dead_eye, player.y - 3.5f * dt);
+            }
         }
 
         update_gates(dt);
@@ -1381,7 +1404,7 @@ int main(int argc, char *argv[]) {
 
         glMatrixMode(GL_MODELVIEW);
         glLoadIdentity();
-        float bob_offset = player.grounded ? (sinf(player.bob_phase) * 0.055f * player.move_spread) : 0.0f;
+        float bob_offset = (!player.dead && player.grounded) ? (sinf(player.bob_phase) * 0.055f * player.move_spread) : 0.0f;
         glRotatef(-player.pitch, 1.0f, 0.0f, 0.0f);
         glRotatef(-player.yaw, 0.0f, 1.0f, 0.0f);
         glTranslatef(-player.x, -(player.y + bob_offset), -player.z);
