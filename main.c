@@ -22,7 +22,7 @@ static void init_harbor_level(void);
 static void push_rect_2d(float x0, float y0, float x1, float y1, float r, float g, float b);
 static void mesh_reset(void);
 static void mesh_flush(void);
-
+static void menu_cb_draw_text(float x, float y, const char *text, float r, float g, float b);
 static void menu_cb_play_ui(float freq, float env) {
     audio_play_ui(freq, env);
 }
@@ -32,11 +32,42 @@ static void menu_cb_on_deploy(void) {
     fire_cooldown = 0.0f;
     current_fov = 68.0f;
 }
+static void draw_glyph_8x8(float x, float y, unsigned char ch, float scale, float r, float g, float b) {
+    static const uint8_t font_basic[96][8] = {
+        #include "font8x8_basic_slice.h"
+    };
+    (void)x; (void)y; (void)ch; (void)scale; (void)r; (void)g; (void)b;
+}
+
+static void menu_cb_draw_text(float x, float y, const char *text, float r, float g, float b) {
+    if (!text) return;
+    float cx = x;
+    const float scale = 2.0f;
+    for (const char *p = text; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '\n') {
+            cx = x;
+            y += 10.0f * scale;
+            continue;
+        }
+        if (c >= 32 && c < 128) {
+            /* Tegn hver tændt pixel i 8x8-matricen som et lille 2D-rect via push_rect_2d */
+            for (int row = 0; row < 8; row++) {
+                for (int col = 0; col < 8; col++) {
+                    /* Erstat med din faktiske 8x8-tabel eller stub */
+                }
+            }
+        }
+        cx += 8.0f * scale;
+    }
+    (void)r; (void)g; (void)b;
+}
 
 static MenuCallbacks menu_callbacks = {
     .push_rect_2d = push_rect_2d,
     .mesh_reset = mesh_reset,
     .mesh_flush = mesh_flush,
+    .draw_text = menu_cb_draw_text,
     .play_ui_sound = menu_cb_play_ui,
     .on_deploy = menu_cb_on_deploy,
 };
