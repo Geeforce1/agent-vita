@@ -20,6 +20,7 @@ typedef struct {
     void (*push_rect_2d)(float x0, float y0, float x1, float y1, float r, float g, float b);
     void (*mesh_reset)(void);
     void (*mesh_flush)(void);
+    void (*draw_text)(float x, float y, const char *text, float r, float g, float b);
     void (*play_ui_sound)(float freq, float env);
     void (*on_deploy)(void);
 } MenuCallbacks;
