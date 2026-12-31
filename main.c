@@ -11,77 +11,7 @@
 
 #include "guard_ai.h"
 #include "guard_ai_3d.h"
-
 #include "menu.h"
-
-static MenuState menu_state;
-static float current_fov = 68.0f;
-static float fire_cooldown = 0.0f;
-static void audio_play_ui(float freq, float env) { (void)freq; (void)env; }
-static void init_harbor_level(void);
-static void push_rect_2d(float x0, float y0, float x1, float y1, float r, float g, float b);
-static void mesh_reset(void);
-static void mesh_flush(void);
-static void menu_cb_draw_text(float x, float y, const char *text, float r, float g, float b);
-static void menu_cb_play_ui(float freq, float env) {
-    audio_play_ui(freq, env);
-}
-
-static void menu_cb_on_deploy(void) {
-    init_harbor_level();
-    fire_cooldown = 0.0f;
-    current_fov = 68.0f;
-}
-static void draw_glyph_8x8(float x, float y, unsigned char ch, float scale, float r, float g, float b) {
-    static const uint8_t font_basic[96][8] = {
-        #include "font8x8_basic_slice.h"
-    };
-    (void)x; (void)y; (void)ch; (void)scale; (void)r; (void)g; (void)b;
-}
-
-static void menu_cb_draw_text(float x, float y, const char *text, float r, float g, float b) {
-    if (!text) return;
-    float cx = x;
-    const float scale = 2.0f;
-    for (const char *p = text; *p; p++) {
-        unsigned char c = (unsigned char)*p;
-        if (c == '\n') {
-            cx = x;
-            y += 10.0f * scale;
-            continue;
-        }
-        if (c >= 32 && c < 128) {
-            /* Tegn hver tændt pixel i 8x8-matricen som et lille 2D-rect via push_rect_2d */
-            for (int row = 0; row < 8; row++) {
-                for (int col = 0; col < 8; col++) {
-                    /* Erstat med din faktiske 8x8-tabel eller stub */
-                }
-            }
-        }
-        cx += 8.0f * scale;
-    }
-    (void)r; (void)g; (void)b;
-}
-
-static MenuCallbacks menu_callbacks = {
-    .push_rect_2d = push_rect_2d,
-    .mesh_reset = mesh_reset,
-    .mesh_flush = mesh_flush,
-    .draw_text = menu_cb_draw_text,
-    .play_ui_sound = menu_cb_play_ui,
-    .on_deploy = menu_cb_on_deploy,
-};
-
-__attribute__((weak)) int sceShaccCgExtEnableExtensions(void) {
-    return 0;
-}
-
-__attribute__((weak)) int sceShaccCgExtDisableExtensions(void) {
-    return 0;
-}
-
-int _newlib_heap_size_user = 64 * 1024 * 1024;
-unsigned int sceLibcHeapSize = 8 * 1024 * 1024;
 
 #define SCREEN_W 960
 #define SCREEN_H 544
@@ -198,6 +128,10 @@ typedef struct {
     float door_lp;
 } AudioEngine;
 
+static MenuState menu_state;
+static float current_fov = 68.0f;
+static float fire_cooldown = 0.0f;
+
 static WallBox walls[NUM_WALLS];
 static PlatformBox platforms[NUM_PLATFORMS];
 static Guard guards[NUM_GUARDS];
@@ -214,6 +148,129 @@ static float vert_buf[MAX_VERTS * 3];
 static float color_buf[MAX_VERTS * 3];
 static float uv_buf[MAX_VERTS * 2];
 static int vert_count = 0;
+
+static void init_harbor_level(void);
+static void push_rect_2d(float x0, float y0, float x1, float y1, float r, float g, float b);
+static void mesh_reset(void);
+static void mesh_flush(void);
+
+static void audio_play_ui(float freq, float env) {
+    (void)freq;
+    (void)env;
+}
+
+static void draw_glyph_5x7(float x, float y, char ch, float scale, float r, float g, float b) {
+    unsigned char c = (unsigned char)ch;
+    if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 'a' + 'A');
+
+    uint8_t rows[7] = {0};
+    switch (c) {
+        case 'A': rows[0]=0x0E; rows[1]=0x11; rows[2]=0x11; rows[3]=0x1F; rows[4]=0x11; rows[5]=0x11; rows[6]=0x11; break;
+        case 'B': rows[0]=0x1E; rows[1]=0x11; rows[2]=0x11; rows[3]=0x1E; rows[4]=0x11; rows[5]=0x11; rows[6]=0x1E; break;
+        case 'C': rows[0]=0x0E; rows[1]=0x11; rows[2]=0x10; rows[3]=0x10; rows[4]=0x10; rows[5]=0x11; rows[6]=0x0E; break;
+        case 'D': rows[0]=0x1C; rows[1]=0x12; rows[2]=0x11; rows[3]=0x11; rows[4]=0x11; rows[5]=0x12; rows[6]=0x1C; break;
+        case 'E': rows[0]=0x1F; rows[1]=0x10; rows[2]=0x10; rows[3]=0x1E; rows[4]=0x10; rows[5]=0x10; rows[6]=0x1F; break;
+        case 'F': rows[0]=0x1F; rows[1]=0x10; rows[2]=0x10; rows[3]=0x1E; rows[4]=0x10; rows[5]=0x10; rows[6]=0x10; break;
+        case 'G': rows[0]=0x0E; rows[1]=0x11; rows[2]=0x10; rows[3]=0x17; rows[4]=0x11; rows[5]=0x11; rows[6]=0x0F; break;
+        case 'H': rows[0]=0x11; rows[1]=0x11; rows[2]=0x11; rows[3]=0x1F; rows[4]=0x11; rows[5]=0x11; rows[6]=0x11; break;
+        case 'I': rows[0]=0x1F; rows[1]=0x04; rows[2]=0x04; rows[3]=0x04; rows[4]=0x04; rows[5]=0x04; rows[6]=0x1F; break;
+        case 'J': rows[0]=0x07; rows[1]=0x02; rows[2]=0x02; rows[3]=0x02; rows[4]=0x12; rows[5]=0x12; rows[6]=0x0C; break;
+        case 'K': rows[0]=0x11; rows[1]=0x12; rows[2]=0x14; rows[3]=0x18; rows[4]=0x14; rows[5]=0x12; rows[6]=0x11; break;
+        case 'L': rows[0]=0x10; rows[1]=0x10; rows[2]=0x10; rows[3]=0x10; rows[4]=0x10; rows[5]=0x10; rows[6]=0x1F; break;
+        case 'M': rows[0]=0x11; rows[1]=0x1B; rows[2]=0x15; rows[3]=0x15; rows[4]=0x11; rows[5]=0x11; rows[6]=0x11; break;
+        case 'N': rows[0]=0x11; rows[1]=0x19; rows[2]=0x15; rows[3]=0x13; rows[4]=0x11; rows[5]=0x11; rows[6]=0x11; break;
+        case 'O': rows[0]=0x0E; rows[1]=0x11; rows[2]=0x11; rows[3]=0x11; rows[4]=0x11; rows[5]=0x11; rows[6]=0x0E; break;
+        case 'P': rows[0]=0x1E; rows[1]=0x11; rows[2]=0x11; rows[3]=0x1E; rows[4]=0x10; rows[5]=0x10; rows[6]=0x10; break;
+        case 'Q': rows[0]=0x0E; rows[1]=0x11; rows[2]=0x11; rows[3]=0x11; rows[4]=0x15; rows[5]=0x12; rows[6]=0x0D; break;
+        case 'R': rows[0]=0x1E; rows[1]=0x11; rows[2]=0x11; rows[3]=0x1E; rows[4]=0x14; rows[5]=0x12; rows[6]=0x11; break;
+        case 'S': rows[0]=0x0F; rows[1]=0x10; rows[2]=0x10; rows[3]=0x0E; rows[4]=0x01; rows[5]=0x01; rows[6]=0x1E; break;
+        case 'T': rows[0]=0x1F; rows[1]=0x04; rows[2]=0x04; rows[3]=0x04; rows[4]=0x04; rows[5]=0x04; rows[6]=0x04; break;
+        case 'U': rows[0]=0x11; rows[1]=0x11; rows[2]=0x11; rows[3]=0x11; rows[4]=0x11; rows[5]=0x11; rows[6]=0x0E; break;
+        case 'V': rows[0]=0x11; rows[1]=0x11; rows[2]=0x11; rows[3]=0x11; rows[4]=0x11; rows[5]=0x0A; rows[6]=0x04; break;
+        case 'W': rows[0]=0x11; rows[1]=0x11; rows[2]=0x11; rows[3]=0x15; rows[4]=0x15; rows[5]=0x1B; rows[6]=0x11; break;
+        case 'X': rows[0]=0x11; rows[1]=0x11; rows[2]=0x0A; rows[3]=0x04; rows[4]=0x0A; rows[5]=0x11; rows[6]=0x11; break;
+        case 'Y': rows[0]=0x11; rows[1]=0x11; rows[2]=0x0A; rows[3]=0x04; rows[4]=0x04; rows[5]=0x04; rows[6]=0x04; break;
+        case 'Z': rows[0]=0x1F; rows[1]=0x01; rows[2]=0x02; rows[3]=0x04; rows[4]=0x08; rows[5]=0x10; rows[6]=0x1F; break;
+        case '0': rows[0]=0x0E; rows[1]=0x13; rows[2]=0x15; rows[3]=0x15; rows[4]=0x19; rows[5]=0x11; rows[6]=0x0E; break;
+        case '1': rows[0]=0x04; rows[1]=0x0C; rows[2]=0x04; rows[3]=0x04; rows[4]=0x04; rows[5]=0x04; rows[6]=0x1F; break;
+        case '2': rows[0]=0x0E; rows[1]=0x11; rows[2]=0x01; rows[3]=0x06; rows[4]=0x08; rows[5]=0x10; rows[6]=0x1F; break;
+        case '3': rows[0]=0x1F; rows[1]=0x02; rows[2]=0x04; rows[3]=0x06; rows[4]=0x01; rows[5]=0x11; rows[6]=0x0E; break;
+        case '4': rows[0]=0x02; rows[1]=0x06; rows[2]=0x0A; rows[3]=0x12; rows[4]=0x1F; rows[5]=0x02; rows[6]=0x02; break;
+        case '5': rows[0]=0x1F; rows[1]=0x10; rows[2]=0x1E; rows[3]=0x01; rows[4]=0x01; rows[5]=0x11; rows[6]=0x0E; break;
+        case '6': rows[0]=0x06; rows[1]=0x08; rows[2]=0x10; rows[3]=0x1E; rows[4]=0x11; rows[5]=0x11; rows[6]=0x0E; break;
+        case '7': rows[0]=0x1F; rows[1]=0x01; rows[2]=0x02; rows[3]=0x04; rows[4]=0x08; rows[5]=0x08; rows[6]=0x08; break;
+        case '8': rows[0]=0x0E; rows[1]=0x11; rows[2]=0x11; rows[3]=0x0E; rows[4]=0x11; rows[5]=0x11; rows[6]=0x0E; break;
+        case '9': rows[0]=0x0E; rows[1]=0x11; rows[2]=0x11; rows[3]=0x0F; rows[4]=0x01; rows[5]=0x02; rows[6]=0x0C; break;
+        case ':': rows[0]=0x00; rows[1]=0x04; rows[2]=0x04; rows[3]=0x00; rows[4]=0x04; rows[5]=0x04; rows[6]=0x00; break;
+        case '-': rows[0]=0x00; rows[1]=0x00; rows[2]=0x00; rows[3]=0x1F; rows[4]=0x00; rows[5]=0x00; rows[6]=0x00; break;
+        case '.': rows[0]=0x00; rows[1]=0x00; rows[2]=0x00; rows[3]=0x00; rows[4]=0x00; rows[5]=0x06; rows[6]=0x06; break;
+        case '/': rows[0]=0x01; rows[1]=0x02; rows[2]=0x02; rows[3]=0x04; rows[4]=0x08; rows[5]=0x08; rows[6]=0x10; break;
+        case '(': rows[0]=0x02; rows[1]=0x04; rows[2]=0x08; rows[3]=0x08; rows[4]=0x08; rows[5]=0x04; rows[6]=0x02; break;
+        case ')': rows[0]=0x08; rows[1]=0x04; rows[2]=0x02; rows[3]=0x02; rows[4]=0x02; rows[5]=0x04; rows[6]=0x08; break;
+        case '&': rows[0]=0x0C; rows[1]=0x12; rows[2]=0x14; rows[3]=0x08; rows[4]=0x15; rows[5]=0x12; rows[6]=0x0D; break;
+        case ' ':
+        default:
+            return;
+    }
+
+    for (int row = 0; row < 7; row++) {
+        uint8_t bits = rows[row];
+        for (int col = 0; col < 5; col++) {
+            if (bits & (1u << (4 - col))) {
+                float x0 = x + col * scale;
+                float y0 = y + row * scale;
+                push_rect_2d(x0, y0, x0 + scale, y0 + scale, r, g, b);
+            }
+        }
+    }
+}
+
+static void menu_cb_draw_text(float x, float y, const char *text, float r, float g, float b) {
+    if (!text) return;
+    const float scale = 2.0f;
+    float cx = x;
+    float cy = y;
+
+    for (const char *p = text; *p; p++) {
+        if (*p == '\n') {
+            cx = x;
+            cy += 9.0f * scale;
+            continue;
+        }
+        draw_glyph_5x7(cx, cy, *p, scale, r, g, b);
+        cx += 6.0f * scale;
+    }
+}
+
+static void menu_cb_play_ui(float freq, float env) {
+    audio_play_ui(freq, env);
+}
+
+static void menu_cb_on_deploy(void) {
+    init_harbor_level();
+    fire_cooldown = 0.0f;
+    current_fov = 68.0f;
+}
+
+static MenuCallbacks menu_callbacks = {
+    .push_rect_2d = push_rect_2d,
+    .mesh_reset = mesh_reset,
+    .mesh_flush = mesh_flush,
+    .draw_text = menu_cb_draw_text,
+    .play_ui_sound = menu_cb_play_ui,
+    .on_deploy = menu_cb_on_deploy,
+};
+
+__attribute__((weak)) int sceShaccCgExtEnableExtensions(void) {
+    return 0;
+}
+
+__attribute__((weak)) int sceShaccCgExtDisableExtensions(void) {
+    return 0;
+}
+
+int _newlib_heap_size_user = 64 * 1024 * 1024;
+unsigned int sceLibcHeapSize = 8 * 1024 * 1024;
 
 static float fast_noise(unsigned int *seed) {
     *seed = (*seed) * 1664525u + 1013904223u;
@@ -1345,8 +1402,6 @@ int main(int argc, char *argv[]) {
 
     SceCtrlData pad, prev_pad;
     memset(&prev_pad, 0, sizeof(prev_pad));
-    float fire_cooldown = 0.0f;
-    float current_fov = 68.0f;
 
     while (1) {
         sceCtrlPeekBufferPositive(0, &pad, 1);
@@ -1361,7 +1416,7 @@ int main(int argc, char *argv[]) {
             if (player.recoil < 0.0f) player.recoil = 0.0f;
         }
 
-                if (menu_state.screen != MENU_SCREEN_PLAYING) {
+        if (menu_state.screen != MENU_SCREEN_PLAYING) {
             world_time += dt;
             update_gates(dt);
             menu_update(&menu_state, &pad, &prev_pad, dt, &menu_callbacks);
@@ -1404,6 +1459,7 @@ int main(int argc, char *argv[]) {
             prev_pad = pad;
             continue;
         }
+
         if ((pad.buttons & SCE_CTRL_START) && !(prev_pad.buttons & SCE_CTRL_START)) {
             init_harbor_level();
             fire_cooldown = 0.0f;
