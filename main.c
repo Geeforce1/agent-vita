@@ -17,6 +17,11 @@
 static MenuState menu_state;
 static float current_fov = 68.0f;
 static float fire_cooldown = 0.0f;
+static void audio_play_ui(float freq, float env);
+static void init_harbor_level(void);
+static void push_rect_2d(float x0, float y0, float x1, float y1, float r, float g, float b);
+static void mesh_reset(void);
+static void mesh_flush(void);
 
 static void menu_cb_play_ui(float freq, float env) {
     audio_play_ui(freq, env);
